@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -26,5 +28,15 @@ impl Task {
             method,
             params: serde_json::Value::Null,
         }
+    }
+}
+
+// Right now we just simulate the time it takes
+// Should return a result (Json)
+pub async fn handle_task(task: Task) {
+    match task.method {
+        Method::AnalyzeText => tokio::time::sleep(Duration::from_millis(100)).await,
+        Method::ProcessImage => tokio::time::sleep(Duration::from_millis(100)).await,
+        Method::GenerateReport => tokio::time::sleep(Duration::from_millis(100)).await,
     }
 }

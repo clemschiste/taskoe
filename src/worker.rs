@@ -1,7 +1,8 @@
 use super::Task;
-use crate::state::AppState;
+use crate::{state::AppState, task::handle_task};
 use tokio::sync::mpsc;
 use uuid::Uuid;
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct Worker {
@@ -36,6 +37,7 @@ impl Worker {
     }
 }
 
+// Access to Arc<RwLock<Vec<Worker>>> in state in order to update worker info
 pub fn worker_update(worker_event: WorkerEvent, state: &AppState) -> anyhow::Result<()> {
     match worker_event {
         WorkerEvent::TaskStarted { task_id, worker_id } => {
@@ -63,6 +65,43 @@ pub fn worker_update(worker_event: WorkerEvent, state: &AppState) -> anyhow::Res
         }
     }
     Ok(())
+}
+
+/// Boucle de traitement d'un worker : attend des tâches sur son receiver,
+/// signale le début/la fin via le channel d'événements du broker.
+pub async fn worker_loop(
+    id: usize,
+    mut rx: mpsc::Receiver<Task>,
+    worker_tx: mpsc::Sender<WorkerEvent>,
+) {
+    while let Some(task) = rx.recv().await {
+        let task_id = Uuid::new_v4();
+
+        if worker_tx
+            .send(WorkerEvent::TaskStarted {
+                task_id,
+                worker_id: id,
+            })
+            .await
+            .is_err()
+        {
+            break;
+        }
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        handle_task(task).await;
+
+        if worker_tx
+            .send(WorkerEvent::TaskCompleted {
+                task_id,
+                worker_id: id,
+            })
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

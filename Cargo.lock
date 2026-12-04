@@ -2361,7 +2361,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "taskforge"
+name = "taskoe"
 version = "0.1.0"
 dependencies = [
  "anyhow",
