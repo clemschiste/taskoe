@@ -29,7 +29,7 @@ pub async fn broker_loop(
                 let idx = next_worker % n;
                 next_worker += 1;
 
-                if let Err(e) = channels[idx].send(task).await {
+                if let Err(e) = channels[idx].try_send(task) {
                     eprintln!("Échec d'envoi de la tâche au worker #{idx}: {e}");
                 }
             },

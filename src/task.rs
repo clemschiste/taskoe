@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Method {
@@ -11,6 +12,7 @@ pub enum Method {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Task {
+    pub id: Uuid,
     pub method: Method,
     pub params: serde_json::Value,
 }
@@ -18,6 +20,7 @@ pub struct Task {
 impl Task {
     pub fn new(method: Method, json: serde_json::Value) -> Task {
         Task {
+            id: Uuid::new_v4(),
             method,
             params: json,
         }
@@ -25,6 +28,7 @@ impl Task {
 
     pub fn new_empty_params(method: Method) -> Task {
         Task {
+            id: Uuid::new_v4(),
             method,
             params: serde_json::Value::Null,
         }
@@ -33,7 +37,7 @@ impl Task {
 
 // Right now we just simulate the time it takes
 // Should return a result (Json)
-pub async fn handle_task(task: Task) {
+pub async fn handle_task(task: &Task) {
     match task.method {
         Method::AnalyzeText => tokio::time::sleep(Duration::from_millis(100)).await,
         Method::ProcessImage => tokio::time::sleep(Duration::from_millis(100)).await,

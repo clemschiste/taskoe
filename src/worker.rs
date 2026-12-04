@@ -1,5 +1,6 @@
 use super::Task;
 use crate::{state::AppState, task::handle_task};
+use anyhow::anyhow;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 use std::time::Duration;
@@ -41,28 +42,18 @@ impl Worker {
 pub fn worker_update(worker_event: WorkerEvent, state: &AppState) -> anyhow::Result<()> {
     match worker_event {
         WorkerEvent::TaskStarted { task_id, worker_id } => {
-            if let Ok(mut workers) = state.workers.write() {
-                let worker = workers
-                    .iter_mut()
-                    .find(|w| w.id == worker_id)
-                    .ok_or_else(|| anyhow::anyhow!("worker #{worker_id} not found"))?;
-
-                worker.status = WorkState::Processing;
-                worker.current_task = Some(task_id);
-            }
+            change_worker_status(state, worker_id, WorkState::Processing, Some(task_id))?;
+            
         }
-        WorkerEvent::TaskCompleted {
+        WorkerEvent::TaskCompleted { task_id: _, worker_id } => {
+            change_worker_status(state, worker_id, WorkState::Idle, None)?;
+        },
+
+        WorkerEvent::TaskFailed {
             task_id: _,
-            worker_id,
-        } => {
-            if let Ok(mut workers) = state.workers.write() {
-                let worker = workers.iter_mut().find(|w| w.id == worker_id).unwrap();
-
-                worker.status = WorkState::Idle;
-                worker.current_task = None;
-                worker.completed_task += 1;
-            }
-        }
+            worker_id: _,
+            error: _,
+        } => {}
     }
     Ok(())
 }
@@ -75,11 +66,10 @@ pub async fn worker_loop(
     worker_tx: mpsc::Sender<WorkerEvent>,
 ) {
     while let Some(task) = rx.recv().await {
-        let task_id = Uuid::new_v4();
 
         if worker_tx
             .send(WorkerEvent::TaskStarted {
-                task_id,
+                task_id: task.id,
                 worker_id: id,
             })
             .await
@@ -89,11 +79,11 @@ pub async fn worker_loop(
         }
 
         tokio::time::sleep(Duration::from_millis(100)).await;
-        handle_task(task).await;
+        handle_task(&task).await;
 
         if worker_tx
             .send(WorkerEvent::TaskCompleted {
-                task_id,
+                task_id: task.id,
                 worker_id: id,
             })
             .await
@@ -104,6 +94,27 @@ pub async fn worker_loop(
     }
 }
 
+pub fn change_worker_status(state: &AppState, worker_id: usize, new_status: WorkState, opt_task_id: Option<Uuid>) -> anyhow::Result<()> {
+    let mut workers = state
+        .workers
+        .write()
+        .map_err(|e| anyhow!("Worker lock poisoned: {e}"))?;
+
+         
+    let worker = workers
+        .iter_mut()
+        .find(|w| w.id == worker_id)
+        .ok_or_else(|| anyhow::anyhow!("worker #{worker_id} not found"))?;
+
+
+    worker.status = new_status;
+    worker.current_task = opt_task_id;
+
+    if let WorkState::Idle = worker.status {worker.completed_task += 1};
+
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum WorkState {
     Idle,
@@ -111,8 +122,9 @@ pub enum WorkState {
     Offline,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone)]
 pub enum WorkerEvent {
     TaskStarted { task_id: Uuid, worker_id: usize },
     TaskCompleted { task_id: Uuid, worker_id: usize },
+    TaskFailed { task_id: Uuid, worker_id: usize, error: String },
 }
