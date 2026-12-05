@@ -98,7 +98,7 @@ pub fn change_worker_status(state: &AppState, worker_id: usize, new_status: Work
     let mut workers = state
         .workers
         .write()
-        .map_err(|e| anyhow!("Worker lock poisoned: {e}"))?;
+        .map_err(|e| anyhow!("worker lock poisoned: {e}"))?;
 
          
     let worker = workers

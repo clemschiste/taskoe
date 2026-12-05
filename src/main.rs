@@ -5,6 +5,7 @@ pub mod tui;
 pub mod state;
 pub mod tests;
 pub mod router;
+pub mod registry;
 
 use state::{AppState, Channel};
 use task::Task;
