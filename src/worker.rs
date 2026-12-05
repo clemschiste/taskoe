@@ -1,5 +1,5 @@
 use super::Task;
-use crate::{state::AppState, task::handle_task};
+use crate::{registry::HandlerRegistry, state::AppState};
 use anyhow::anyhow;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -64,6 +64,7 @@ pub async fn worker_loop(
     id: usize,
     mut rx: mpsc::Receiver<Task>,
     worker_tx: mpsc::Sender<WorkerEvent>,
+    registry: &HandlerRegistry,
 ) {
     while let Some(task) = rx.recv().await {
 
@@ -79,7 +80,11 @@ pub async fn worker_loop(
         }
 
         tokio::time::sleep(Duration::from_millis(100)).await;
-        handle_task(&task).await;
+
+        if let Err(e) = registry.execute(task.method.as_str(), task.params) {
+            eprintln!("{e}");
+            break;
+        }
 
         if worker_tx
             .send(WorkerEvent::TaskCompleted {

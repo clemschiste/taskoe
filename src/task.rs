@@ -1,24 +1,17 @@
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Debug, Serialize, Deserialize)]
-pub enum Method {
-    AnalyzeText,
-    ProcessImage,
-    GenerateReport,
-}
+use crate::registry::HandlerError;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Task {
     pub id: Uuid,
-    pub method: Method,
+    pub method: String,
     pub params: serde_json::Value,
 }
 
 impl Task {
-    pub fn new(method: Method, json: serde_json::Value) -> Task {
+    pub fn new(method: String, json: serde_json::Value) -> Task {
         Task {
             id: Uuid::new_v4(),
             method,
@@ -26,7 +19,7 @@ impl Task {
         }
     }
 
-    pub fn new_empty_params(method: Method) -> Task {
+    pub fn new_empty_params(method: String) -> Task {
         Task {
             id: Uuid::new_v4(),
             method,
@@ -35,12 +28,12 @@ impl Task {
     }
 }
 
-// Right now we just simulate the time it takes
-// Should return a result (Json)
-pub async fn handle_task(task: &Task) {
-    match task.method {
-        Method::AnalyzeText => tokio::time::sleep(Duration::from_millis(100)).await,
-        Method::ProcessImage => tokio::time::sleep(Duration::from_millis(100)).await,
-        Method::GenerateReport => tokio::time::sleep(Duration::from_millis(100)).await,
-    }
+pub fn analyze_text(_params: serde_json::Value) -> Result<serde_json::Value, HandlerError> {
+    Ok(serde_json::Value::Null)
+}
+pub fn process_image(_params: serde_json::Value) -> Result<serde_json::Value, HandlerError> {
+    Ok(serde_json::Value::Null)
+}
+pub fn generate_report(_params: serde_json::Value) -> Result<serde_json::Value, HandlerError> {
+    Ok(serde_json::Value::Null)
 }

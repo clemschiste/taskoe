@@ -11,7 +11,9 @@ use state::{AppState, Channel};
 use task::Task;
 
 
+use crate::registry::HandlerRegistry;
 use crate::state::Broker;
+use crate::task::{analyze_text, process_image, generate_report};
 use crate::worker::worker_loop;
 use crate::broker::broker_loop;
 use crate::router::router;
@@ -20,6 +22,12 @@ use crate::tests::run_tests;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+
+    // Setup a registery manually here
+    let mut registry = HandlerRegistry::default();
+    registry.register("analyze_text", analyze_text);
+    registry.register("process_image", process_image);
+    registry.register("generate_report", generate_report);
 
     let broker = Broker {
         request_channel: Channel::new(100), 
@@ -31,13 +39,14 @@ async fn main() -> anyhow::Result<()> {
     let worker_tx_state = broker.worker_event_channel.tx.clone();
 
     let (mut state, worker_receivers) =
-        AppState::initialize(requests_tx_state, worker_tx_state, 4, 20);
+        AppState::initialize(requests_tx_state, worker_tx_state, 4, 20, registry);
 
     // Workers loop : one per receiver with its own clone of worker_tx to send events
     for (id, rx) in worker_receivers.into_iter().enumerate() {
+        let worker_state = state.clone();
         let worker_tx = broker.worker_event_channel.tx.clone();
         tokio::spawn(async move {
-            worker_loop(id, rx, worker_tx).await;
+            worker_loop(id, rx, worker_tx, &worker_state.registry).await;
         });
     }
 

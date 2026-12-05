@@ -25,6 +25,7 @@ impl std::fmt::Display for HandlerError {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct HandlerRegistry {
     handlers: HashMap<String, Handler>,
 }
@@ -36,7 +37,7 @@ impl HandlerRegistry {
         HandlerRegistry { handlers }
     }
 
-    pub fn register(mut self, handler_name: &str, handler: Handler) {
+    pub fn register(&mut self, handler_name: &str, handler: Handler) {
         self.handlers.insert(handler_name.to_string(), handler);
     }
 
@@ -45,7 +46,7 @@ impl HandlerRegistry {
     }
 
     pub fn execute(
-        self,
+        &self,
         handler_name: &str,
         handler_params: serde_json::Value,
     ) -> Result<serde_json::Value, HandlerError> {
