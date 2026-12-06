@@ -1,6 +1,9 @@
 use std::collections::HashMap;
+use std::pin::Pin;
+use serde_json::Value;
 
-type Handler = fn(serde_json::Value) -> Result<serde_json::Value, HandlerError>;
+type HandlerFuture = Pin<Box<dyn Future<Output = Result<Value, HandlerError>> + Send >>;
+type Handler = fn(Value) -> HandlerFuture;
 
 #[derive(Debug)]
 pub enum HandlerError {
@@ -25,7 +28,7 @@ impl std::fmt::Display for HandlerError {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct HandlerRegistry {
     handlers: HashMap<String, Handler>,
 }
@@ -45,14 +48,14 @@ impl HandlerRegistry {
         self.handlers.get(handler_name)
     }
 
-    pub fn execute(
+    pub async fn execute(
         &self,
         handler_name: &str,
-        handler_params: serde_json::Value,
+        handler_params: Value,
     ) -> Result<serde_json::Value, HandlerError> {
         let handler = self.get(handler_name).ok_or(HandlerError::RegistryError)?;
 
-        handler(handler_params)
+        handler(handler_params).await
     }
 }
 
@@ -61,3 +64,26 @@ impl Default for HandlerRegistry {
         HandlerRegistry::new()
     }
 }
+
+async fn analyze_text(params: Value) -> Result<Value, HandlerError> {
+    let _params = params;
+    Ok(Value::Null)
+}
+async fn process_image(params: Value) -> Result<Value, HandlerError> {
+    let _params = params;
+    Ok(Value::Null)
+}
+async fn generate_report(params: Value) -> Result<Value, HandlerError> {
+    let _params = params;
+    Ok(Value::Null)
+}
+pub fn analyze_text_handler(params: Value) -> HandlerFuture {
+    Box::pin(analyze_text(params))
+}
+pub fn process_image_handler(params: Value) -> HandlerFuture {
+    Box::pin(process_image(params))
+}
+pub fn generate_report_handler(params: Value) -> HandlerFuture {
+    Box::pin(generate_report(params))
+}
+

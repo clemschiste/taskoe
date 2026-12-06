@@ -3,7 +3,7 @@ use crate::{registry::HandlerRegistry, state::AppState, task::TaskBook};
 use anyhow::anyhow;
 use tokio::sync::mpsc;
 use uuid::Uuid;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 #[derive(Debug, Clone)]
 pub struct Worker {
@@ -64,7 +64,7 @@ pub async fn worker_loop(
     id: usize,
     mut rx: mpsc::Receiver<Task>,
     worker_tx: mpsc::Sender<WorkerEvent>,
-    registry: &HandlerRegistry,
+    registry: Arc<HandlerRegistry>,
 ) {
     while let Some(task) = rx.recv().await {
 
@@ -81,7 +81,7 @@ pub async fn worker_loop(
 
         tokio::time::sleep(Duration::from_millis(100)).await;
 
-        if let Err(e) = registry.execute(task.method.as_str(), task.params) &&
+        if let Err(e) = registry.execute(task.method.as_str(), task.params).await &&
             worker_tx.send(WorkerEvent::TaskFailed { task_id: task.id, worker_id: id, error: e.to_string() }).await.is_err() {
 
             break;
