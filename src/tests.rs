@@ -1,8 +1,10 @@
-use tokio::sync::mpsc;
 use crate::task::Task;
 
-pub fn run_tests(n: usize, request_tx: mpsc::Sender<Task>) {
+pub fn run_api_tests(n: usize) {
   tokio::spawn(async move {
+
+    let client = reqwest::Client::new();
+
         for i in 0..n {
             let task = match i % 3 {
                 0 => Task::new_empty_params("analyze_text".to_string()),
@@ -10,9 +12,16 @@ pub fn run_tests(n: usize, request_tx: mpsc::Sender<Task>) {
                 _ => Task::new_empty_params("generate_report".to_string()),
             };
 
-            if let Err(e) = request_tx.send(task).await {
-                eprintln!("Failed to send task: {e}");
-                break;
+            let task_json = serde_json::to_value(&task)
+                .expect("cannnot serialize task into json");
+
+            if let Err(e) = client
+                .post("http://127.0.0.1:3000/task")
+                .json(&task_json)
+                .send()
+                .await {
+                    eprintln!("Failed to send task: {e}");
+                    break;
             }
         }
     });

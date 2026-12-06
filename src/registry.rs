@@ -50,12 +50,9 @@ impl HandlerRegistry {
         handler_name: &str,
         handler_params: serde_json::Value,
     ) -> Result<serde_json::Value, HandlerError> {
-        if let Some(&handler) = self.get(handler_name) {
-            let result = handler(handler_params)?;
-            Ok(result)
-        } else {
-            Err(HandlerError::RegistryError)
-        }
+        let handler = self.get(handler_name).ok_or(HandlerError::RegistryError)?;
+
+        handler(handler_params)
     }
 }
 

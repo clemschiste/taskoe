@@ -1,5 +1,5 @@
 use super::Task;
-use crate::{registry::HandlerRegistry, state::AppState};
+use crate::{registry::HandlerRegistry, state::AppState, task::TaskBook};
 use anyhow::anyhow;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -39,7 +39,8 @@ impl Worker {
 }
 
 // Access to Arc<RwLock<Vec<Worker>>> in state in order to update worker info
-pub fn worker_update(worker_event: WorkerEvent, state: &AppState) -> anyhow::Result<()> {
+// This function is used by the broker only
+pub fn worker_update(worker_event: WorkerEvent, state: &AppState, task_book: &mut TaskBook) -> anyhow::Result<()> {
     match worker_event {
         WorkerEvent::TaskStarted { task_id, worker_id } => {
             change_worker_status(state, worker_id, WorkState::Processing, Some(task_id))?;
@@ -49,11 +50,10 @@ pub fn worker_update(worker_event: WorkerEvent, state: &AppState) -> anyhow::Res
             change_worker_status(state, worker_id, WorkState::Idle, None)?;
         },
 
-        WorkerEvent::TaskFailed {
-            task_id: _,
-            worker_id: _,
-            error: _,
-        } => {}
+        WorkerEvent::TaskFailed { task_id, worker_id, error, } => {
+            change_worker_status(state, worker_id, WorkState::Idle, None)?;
+            task_book.add(task_id, crate::task::TaskState::RetryPending { error });
+        }
     }
     Ok(())
 }
@@ -81,10 +81,12 @@ pub async fn worker_loop(
 
         tokio::time::sleep(Duration::from_millis(100)).await;
 
-        if let Err(e) = registry.execute(task.method.as_str(), task.params) {
-            eprintln!("{e}");
+        if let Err(e) = registry.execute(task.method.as_str(), task.params) &&
+            worker_tx.send(WorkerEvent::TaskFailed { task_id: task.id, worker_id: id, error: e.to_string() }).await.is_err() {
+
             break;
         }
+        
 
         if worker_tx
             .send(WorkerEvent::TaskCompleted {
@@ -115,6 +117,9 @@ pub fn change_worker_status(state: &AppState, worker_id: usize, new_status: Work
     worker.status = new_status;
     worker.current_task = opt_task_id;
 
+    // Counts even though we come from an error.
+    // This doesnt work but I will probably deleted this.
+    // The count can be handle in a different way (in the task book)
     if let WorkState::Idle = worker.status {worker.completed_task += 1};
 
     Ok(())
