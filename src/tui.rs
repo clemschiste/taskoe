@@ -1,97 +1,101 @@
+use std::io;
+use std::time::Duration;
+
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
+
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::Stylize,
-    symbols::border,
     text::Line,
-    widgets::{Block, Paragraph, Widget},
-    DefaultTerminal, Frame,
+    widgets::{Paragraph, Widget},
+    DefaultTerminal,
 };
-use std::io;
-use std::time::Duration;
 
+use crate::broker::{BrokerCommand, BrokerHandle, BrokerSnapshot};
+use crate::worker::WorkState;
 
-use crate::{state::AppState, worker::WorkState};
+impl BrokerHandle {
+    pub fn run(self, terminal: &mut DefaultTerminal) -> io::Result<()> {
+        let mut running = true;
 
-impl AppState {
-    pub fn run(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
-        while !self.exit {
-            terminal.draw(|frame| self.draw(frame))?;
-            if event::poll(Duration::from_millis(100))? && let Event::Key(key_event) = event::read()? && key_event.kind == KeyEventKind::Press {
-                self.handle_key_event(key_event);
+        while running {
+            // Récupère une copie du dernier état publié par le broker.
+            let snapshot = self.snapshot_rx.borrow().clone();
+
+            // Dessine la TUI à partir du snapshot.
+            terminal.draw(|frame| {
+                frame.render_widget(&snapshot, frame.area());
+            })?;
+
+            // Gestion des événements clavier.
+            if event::poll(Duration::from_millis(100))?
+            && let Event::Key(key_event) = event::read()?
+            && key_event.kind == KeyEventKind::Press {
+
+                running = self.handle_key_event(key_event);
             }
+                
+            
         }
+
         Ok(())
     }
 
-    pub fn draw(&self, frame: &mut Frame) {
-        frame.render_widget(self, frame.area());
-    }
-
-    fn handle_key_event(&mut self, key_event: KeyEvent) {
+    fn handle_key_event(&self, key_event: KeyEvent) -> bool {
         match key_event.code {
-            KeyCode::Char('q') => self.exit(),
-            _ => {}
-        }
-    }
+            KeyCode::Char('q') => {
+                // Demande au broker de s'arrêter.
+                let _ = self.command_tx.try_send(BrokerCommand::Shutdown);
 
-    fn exit(&mut self) {
-        self.exit = true;
+                false
+            }
+            _ => true,
+        }
     }
 }
 
-impl Widget for &AppState {
+impl Widget for &BrokerSnapshot {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let title = Line::from(" Taskforge - Worker Monitor ").bold();
+        let title = Line::from(vec![" TASKFORGE ".bold(), "WORKER MONITOR".dark_gray()]);
 
-        let instructions = Line::from(vec![
-            " Quit ".into(),
-            "<Q>".blue().bold(),
-        ]);
-
-        let block = Block::bordered()
-            .title(title.centered())
-            .title_bottom(instructions.centered())
-            .border_set(border::THICK);
-
-        let workers = {
-            let workers = self.workers.read().unwrap();
-            workers.clone()
-        }; // pour relacher le lock
-            
         let mut lines = vec![
+            title,
+            Line::from(""),
             Line::from(vec![
-                "ID".bold(),
-                "    STATUS".bold(),
-                "          CURRENT TASK".bold(),
-                "                  COMPLETED".bold(),
+                format!("{:<12}", "WORKER").dark_gray().bold(),
+                format!("{:<16}", "STATUS").dark_gray().bold(),
+                "COMPLETED".dark_gray().bold(),
             ]),
-            Line::from("─".repeat(75)),
+            Line::from("─".repeat(42)).dark_gray(),
         ];
 
-        for worker in workers.iter() {
-            let status = match worker.status {
+        for worker in &self.workers {
+            // On affiche seulement les 8 premiers caractères.
+            // L'UUID complet reste utilisé dans le programme.
+            let id = worker.id.to_string();
+            let short_id = &id[..8];
+
+            let status = match &worker.status {
                 WorkState::Idle => "IDLE".green(),
                 WorkState::Processing => "PROCESSING".yellow(),
                 WorkState::Offline => "OFFLINE".red(),
             };
 
-            let task = worker
-                .current_task
-                .map(|id| id.to_string())
-                .unwrap_or_else(|| "-".to_string());
-
             lines.push(Line::from(vec![
-                format!("{:<4}", worker.id).into(),
+                format!("{:<12}", short_id).cyan(),
                 format!("{:<16}", status).into(),
-                format!("{:<38}", task).into(),
                 format!("{}", worker.completed_task).into(),
             ]));
         }
 
-        Paragraph::new(lines)
-            .block(block)
-            .render(area, buf);
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![
+            format!(" {} workers ", self.workers.len()).dark_gray(),
+            "Q".yellow().bold(),
+            " quit".dark_gray(),
+        ]));
+
+        Paragraph::new(lines).render(area, buf);
     }
 }

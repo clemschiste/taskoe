@@ -19,7 +19,7 @@ impl std::fmt::Display for HandlerError {
         match self {
             HandlerError::RegistryError => write!(
                 f,
-                "the handler is not register. worker is therefore unable to execute the task."
+                "the handler is not registered. worker is therefore unable to execute the task."
             ),
             HandlerError::InvalidParams(e) => write!(f, "invalid params: {e}"),
             HandlerError::MissingParams(e) => write!(f, "missing params: {e}"),
@@ -30,7 +30,7 @@ impl std::fmt::Display for HandlerError {
 
 #[derive(Debug)]
 pub struct HandlerRegistry {
-    handlers: HashMap<String, Handler>,
+    pub handlers: HashMap<String, Handler>,
 }
 
 impl HandlerRegistry {
@@ -46,6 +46,10 @@ impl HandlerRegistry {
 
     pub fn get(&self, handler_name: &str) -> Option<&Handler> {
         self.handlers.get(handler_name)
+    }
+
+    pub fn list(&self) -> Vec<String> {
+        self.handlers.keys().cloned().collect()
     }
 
     pub async fn execute(

@@ -2,19 +2,14 @@ pub mod worker;
 pub mod broker;
 pub mod task;
 pub mod tui;
-pub mod state;
 pub mod tests;
 pub mod router;
 pub mod registry;
 
-use std::sync::Arc;
-
-use state::AppState;
 use task::Task;
-
-
+use tokio::sync::{mpsc, watch};
 use crate::registry::{HandlerRegistry, analyze_text_handler, generate_report_handler, process_image_handler};
-use crate::broker::{Broker, Channel};
+use crate::broker::{Broker, BrokerHandle, BrokerSnapshot, Channel};
 use crate::task::{TaskBook};
 use crate::worker::worker_loop;
 use crate::broker::broker_loop;
@@ -25,48 +20,61 @@ use crate::tests::run_api_tests;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
 
-    // Setup a registery manually here later -> runtime change possible
-    let mut registry = HandlerRegistry::default();
-    registry.register("analyze_text", analyze_text_handler);
-    registry.register("process_image", process_image_handler);
-    registry.register("generate_report", generate_report_handler);
-    let registry = Arc::new(registry);
-
     // Create a broker with an empty task book and the main channels
     // Worker - Broker channels are stored in AppState
-    let broker = Broker {
+
+    let (command_tx, command_rx) = mpsc::channel(100);
+    let initial_snapshot = BrokerSnapshot {
+        workers: Vec::new(),
+    };
+    let (snapshot_tx, snapshot_rx) = watch::channel(initial_snapshot);
+
+    let mut broker = Broker {
+        command_rx,
+        snapshot_tx,
         request_channel: Channel::new(100), 
         event_channel: Channel::new(100),
-        task_book: TaskBook::default(), 
+        task_book: TaskBook::default(),
+        workers: Vec::new(),
+        exit: false,
     };
 
-    // Initialize state and create X workers and their receiver<Task>
-    let requests_tx_state = broker.request_channel.tx.clone();
-    let worker_tx_state = broker.event_channel.tx.clone();
+    broker.publish_snapshot();
 
-    let (mut state, worker_receivers) =
-        AppState::initialize(requests_tx_state, worker_tx_state, 4, 20);
+    let broker_handle = BrokerHandle {
+        command_tx,
+        snapshot_rx,
+    };
 
-    // Workers loop : one per receiver with its own clone of worker_tx to send events
-    for (id, rx) in worker_receivers.into_iter().enumerate() {
-        let worker_tx = broker.event_channel.tx.clone();
-        let registry = Arc::clone(&registry);
-        tokio::spawn(async move {
-            worker_loop(id, rx, worker_tx, registry).await;
-        });
-    }
-
-    // Broker loop, access worker channels from the state
-    let broker_state = state.clone();
+    // Worker creation
+    let (worker_id, worker_rx, event_tx) = broker.register_worker(vec![
+        "analyze_text".to_string(),
+        "process_image".to_string(),
+        "generate_report".to_string(),
+    ]);
+    // 
+    // Router to receive tasks - lets call them requests later maybe
+    let broker_request_tx = broker.request_channel.tx.clone();
     tokio::spawn(async move {
-        broker_loop(broker, &broker_state).await
+        router("127.0.0.1:3000", broker_request_tx).await
     });
 
+    // let broker = Arc::new(Mutex::new(broker));
 
-    // Router to receive tasks - lets call them requests later maybe
-    let state_router = state.clone();
+    // each worker register its own capacities
+    // can be selected via tui but now we do it manually
+    let mut handler_registry = HandlerRegistry::default();
+    handler_registry.register("analyze_text", analyze_text_handler);
+    handler_registry.register("process_image", process_image_handler);
+    handler_registry.register("generate_report", generate_report_handler);
+
     tokio::spawn(async move {
-        router("127.0.0.1:3000", state_router).await
+        worker_loop(worker_id, worker_rx, event_tx, handler_registry).await
+    });
+
+    // Broker loop, access worker channels from the state
+    tokio::spawn(async move {
+        broker_loop(broker).await
     });
 
     // Run X tests via api /task post
@@ -75,7 +83,7 @@ async fn main() -> anyhow::Result<()> {
     });
 
     // Ratatui interface for visualizing
-    ratatui::run(|terminal| state.run(terminal))?;
+    ratatui::run(|terminal| broker_handle.run(terminal))?;
 
     Ok(())
 }
