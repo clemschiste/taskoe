@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, watch};
 use crate::registry::{HandlerRegistry, analyze_text_handler, generate_report_handler, process_image_handler};
 use crate::broker::{Broker, BrokerHandle, BrokerSnapshot, Channel};
 use crate::task::{TaskBook};
-use crate::worker::worker_loop;
+use crate::worker::{Skill, SkillBook, worker_loop};
 use crate::broker::broker_loop;
 use crate::router::router;
 use crate::tests::run_api_tests;
@@ -35,6 +35,7 @@ async fn main() -> anyhow::Result<()> {
         request_channel: Channel::new(100), 
         event_channel: Channel::new(100),
         task_book: TaskBook::default(),
+        skill_book: SkillBook::new(),
         workers: Vec::new(),
         exit: false,
     };
@@ -48,9 +49,9 @@ async fn main() -> anyhow::Result<()> {
 
     // Worker creation
     let (worker_id, worker_rx, event_tx) = broker.register_worker(vec![
-        "analyze_text".to_string(),
-        "process_image".to_string(),
-        "generate_report".to_string(),
+        Skill::register_new("analyze_text".to_string(), &broker.skill_book)?,
+        Skill::register_new("process_image".to_string(), &broker.skill_book)?,
+        Skill::register_new("generate_report".to_string(), &broker.skill_book)?,
     ]);
     // 
     // Router to receive tasks - lets call them requests later maybe
@@ -58,8 +59,6 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move {
         router("127.0.0.1:3000", broker_request_tx).await
     });
-
-    // let broker = Arc::new(Mutex::new(broker));
 
     // each worker register its own capacities
     // can be selected via tui but now we do it manually

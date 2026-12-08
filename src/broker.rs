@@ -1,7 +1,7 @@
 use tokio::sync::{mpsc::{self, Receiver, Sender, channel}, watch};
 use uuid::Uuid;
 
-use crate::{task::{Task, TaskBook}, worker::{WorkState, Worker, WorkerEvent}};
+use crate::{router::TaskRequest, task::{Task, TaskBook, TaskState}, worker::{Skill, SkillBook, WorkState, Worker, WorkerEvent}};
 
 #[derive(Debug)]
 pub struct Channel<T> {
@@ -29,11 +29,13 @@ pub struct Broker {
     /// Send snaps to tui
     pub snapshot_tx: watch::Sender<BrokerSnapshot>,
     /// Channel for the receiving api task call
-    pub request_channel: Channel<Task>,
+    pub request_channel: Channel<TaskRequest>,
     /// Channel for the receiving status of workers
     pub event_channel: Channel<WorkerEvent>,
     /// List of current tasks
     pub task_book: TaskBook,
+    /// List of available skills
+    pub skill_book: SkillBook,
     /// List of available workers
     pub workers: Vec<Worker>,
     /// Exit tui
@@ -44,9 +46,17 @@ impl Broker {
     fn generate_id(&self) -> Uuid {
         Uuid::new_v4()
     }
-    pub fn register_worker(&mut self, skills: Vec<String>) -> (Uuid, Receiver<Task>, Sender<WorkerEvent>) {
+
+    /// Register a new worker, providing its set of skills
+    /// In case of internal worker : skills must have a handler associated in the handler registry,
+    /// In case of external worker : it defines the local skills of the worker and must be faced with its own handlers
+    pub fn register_worker(&mut self, skills: Vec<Skill>) -> (Uuid, Receiver<Task>, Sender<WorkerEvent>) {
         let id = self.generate_id();
         let task_channel = Channel::from_tuple(mpsc::channel::<Task>(100));
+
+        for skill in &skills {
+            self.insert_into_skill_book(id, skill.clone());
+        }
 
         let worker = Worker {
             id,
@@ -56,12 +66,15 @@ impl Broker {
             current_task: None,
             completed_task: 0,
         };
+
         self.workers.push(worker);
+        self.publish_snapshot();
 
         (id, task_channel.rx, self.event_channel.tx.clone())
     }
 
-    pub fn change_worker_status(&mut self, worker_id: Uuid, new_status: WorkState, opt_task_id: Option<Uuid>) -> anyhow::Result<()> {
+    /// Update worker status providing (broker only on rx_event)
+    fn update_worker_status(&mut self, worker_id: Uuid, new_status: WorkState, opt_task_id: Option<Uuid>) -> anyhow::Result<()> {
         let worker = self.workers
             .iter_mut()
             .find(|w| w.id == worker_id)
@@ -74,6 +87,7 @@ impl Broker {
         Ok(())
     }
 
+    /// Publish snapshot (shared with TUI) in the watch channel.
     pub fn publish_snapshot(&self) {
         self.snapshot_tx.send_replace(BrokerSnapshot {
            
@@ -87,6 +101,81 @@ impl Broker {
                 })
                 .collect(),
         });
+    }
+
+    pub fn find_skill(&self, name: String) -> Result<&Skill, BrokerError> {
+        if let Some(skill) = self.skill_book.table.keys().find(|skill| skill.name == name) {
+            Ok(skill)
+        } else {
+            Err(BrokerError::SkillError(format!("the skill named {} does not exist", name)))
+        }
+    }
+
+    /// Insert skills and worker_id into the skill book hashmap.
+    /// Push the worker_id or insert the skill if it does not exist.
+    pub fn insert_into_skill_book(&mut self, worker_id: Uuid, skill: Skill) {
+        if let Some(uuid_list) = self.skill_book.table.get_mut(&skill) {
+            uuid_list.push(worker_id);
+        } else {
+            self.skill_book.table.insert(skill, vec![worker_id]);
+        }
+    }
+
+    pub fn convert_request_to_task(&self, request: TaskRequest) -> Result<Task, BrokerError> {
+        let skill_name = request.skill.clone();
+
+        if let Ok(skill) = self.find_skill(skill_name) {
+            Ok(
+                Task {
+                    id: Uuid::new_v4(),
+                    expected_skill: skill.clone(),
+                    params: request.params 
+               }
+            )
+        } else {
+            Err(
+                BrokerError::SkillError(
+                    format!("could not accept request: the skill {} is unknown to workers", request.skill)
+                )
+            )                
+        }
+    }
+
+    /// Find the best target for the task. Based on a calculus :
+    /// - 1) Worker is declared able to do the said task,
+    /// - 2) Worker is idle,
+    /// - 3) Worker is processing, and the channel is not full
+    pub fn dispatch_task(&self, task: &Task) -> Result<&Worker, BrokerError> {
+        let best_worker = self.workers
+            .iter()
+            .filter(|w| w.skills.contains(&task.expected_skill))
+            .filter(|w| !matches!(w.status, WorkState::Offline))
+            .min_by(|a, b| {
+                let score_a = self.calculate_score(a);
+                let score_b = self.calculate_score(b);
+
+                score_a.total_cmp(&score_b)
+            });
+
+        match best_worker {
+            None => Err(BrokerError::SkillError(
+                    format!("task {} cannot be handled as no worker with the skill {:?} are running right now.", task.id, task.expected_skill)
+                )
+            ),
+            Some(best_worker) => Ok(best_worker)
+        }
+    }
+
+    /// To be improved... a lot
+    fn calculate_score(&self, worker: &Worker) -> f32 {
+        let mut score: f32 = 0.0;
+        if worker.current_task.is_none() {
+            score += 1000.0;
+        }
+
+        score += worker.capacity_rate();
+
+        score
     }
 
     pub fn handle_command(&self, command: BrokerCommand) -> bool {
@@ -125,19 +214,11 @@ pub struct WorkerSnapshot {
 
 // Broker : route chaque tâche entrante vers un worker (round-robin)
 pub async fn broker_loop(mut broker: Broker) {
-    // Récupère l'émetteur (broker_tx) de chaque worker pour pouvoir lui envoyer des tâches
-    let channels: Vec<Sender<Task>> = {
-        broker
-            .workers
-            .iter()
-            .map(|w| w.task_tx.clone()).collect()
-    };
-
-    let mut next_worker = 0usize;
 
     loop {
         tokio::select! {
             // Commands from tui
+            // 
             Some(command) = broker.command_rx.recv() => {
                 if broker.handle_command(command) {
                     break;
@@ -145,24 +226,39 @@ pub async fn broker_loop(mut broker: Broker) {
             }
             
             // Tâche entrante : on l'envoie au worker suivant (round-robin)
-            Some(task) = broker.request_channel.rx.recv() => {
-                let n = channels.len();
-                if n == 0 {
-                    eprintln!("No worker available for this task.");
-                    continue;
+            // Should convert request or cancel it
+            Some(task_request) = broker.request_channel.rx.recv() => {
+
+                if let Ok(task) = broker.convert_request_to_task(task_request) {
+                    // let n = task_tx_list.len();
+                    // if n == 0 {
+                    //     eprintln!("No worker available for this task.");
+                    //     continue;
+                    // }
+
+                    // let idx = next_worker % n;
+                    // next_worker += 1;
+
+                    if let Ok(worker) = broker.dispatch_task(&task) {
+                        if let Err(e) = worker.task_tx.send(task).await {
+                            eprintln!("Failed sending task to worker #{}: {e}", worker.id);
+                        }
+                    } else {
+                        // No worker error
+                        ()
+                    }
+
+                } else {
+                    // No skill error
+                    ()
                 }
 
-                let idx = next_worker % n;
-                next_worker += 1;
-
-                if let Err(e) = channels[idx].send(task).await {
-                    eprintln!("Failed sending task to worker #{idx}: {e}");
-                }
             },
 
             // Événement de statut provenant d'un worker
+            // Update taskbook and worker state
             Some(event) = broker.event_channel.rx.recv() => {
-                if let Err(e) = worker_update(event, &mut broker) {
+                if let Err(e) = state_update(event, &mut broker) {
                     eprintln!("{e}");
                 }
 
@@ -174,20 +270,27 @@ pub async fn broker_loop(mut broker: Broker) {
 
 // Access to Arc<RwLock<Vec<Worker>>> in state in order to update worker info
 // This function is used by the broker only
-pub fn worker_update(event: WorkerEvent, broker: &mut Broker) -> anyhow::Result<()> {
+pub fn state_update(event: WorkerEvent, broker: &mut Broker) -> anyhow::Result<()> {
     match event {
         WorkerEvent::TaskStarted { task_id, worker_id } => {
-            broker.change_worker_status(worker_id, WorkState::Processing, Some(task_id))?;
+            broker.update_worker_status(worker_id, WorkState::Processing, Some(task_id))?;
+            broker.task_book.insert(task_id, TaskState::Processing { worker_id });
             
         },
-        WorkerEvent::TaskCompleted { task_id: _, worker_id } => {
-            broker.change_worker_status(worker_id, WorkState::Idle, None)?;
+        WorkerEvent::TaskCompleted { task_id, worker_id } => {
+            broker.update_worker_status(worker_id, WorkState::Idle, None)?;
+            broker.task_book.insert(task_id, TaskState::Completed);
         },
 
         WorkerEvent::TaskFailed { task_id, worker_id, error, } => {
-            broker.change_worker_status(worker_id, WorkState::Idle, None)?;
-            broker.task_book.add(task_id, crate::task::TaskState::RetryPending { error });
+            broker.update_worker_status(worker_id, WorkState::Idle, None)?;
+            broker.task_book.insert(task_id, TaskState::RetryPending { error });
         }
     }
     Ok(())
+}
+
+pub enum BrokerError {
+    SkillError(String),
+    WorkerError(String),
 }
