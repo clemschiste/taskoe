@@ -26,6 +26,7 @@ pub async fn router(
     let router = Router::new()
         .route("/task", post(task_request))
         .route("/shutdown", post(shutdown_request))
+        .route("/worker", post(new_worker_request))
         .with_state(pipe);
 
     let listener = TcpListener::bind(address).await?;
@@ -45,7 +46,7 @@ pub struct Pipe {
 
 async fn task_request(
     State(pipe): State<Pipe>,
-    Json(request): Json<Request>
+    Json(request): Json<TaskRequestRaw>
 ) -> Result<(), (StatusCode, String)> {
 
     let (response_tx, response_rx) = oneshot::channel();
@@ -76,6 +77,17 @@ async fn shutdown_request(
     Ok(())
 }
 
+async fn new_worker_request(
+    State(pipe): State<Pipe>,
+    Json(worker_post): Json<WorkerPost>
+) -> Result<(), (StatusCode, String)> {
+
+    let command = BrokerCommand::RegisterWorker { capabilities: worker_post.capabilities };
+    pipe.commands_pipe.send(command).await.map_err(|e| { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) })?;
+
+    Ok(())
+}
+
 
 // How to convert a request into a valid task.... you need to know the skill book.
 // Which is owned by the broker.
@@ -85,14 +97,19 @@ async fn shutdown_request(
 // We would need a shared state of the skills via Arc so that we can pass it
 // - 
 #[derive(Serialize, Deserialize, Debug)]
-pub struct Request {
+pub struct WorkerPost {
+    pub capabilities: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct TaskRequestRaw {
     pub skill_name: String,
     pub params: Value,
 }
 
-impl Request {
+impl TaskRequestRaw {
     pub fn new_empty_params(name: String) -> Self {
-        Request { skill_name: name, params: serde_json::Value::Null }
+        TaskRequestRaw { skill_name: name, params: serde_json::Value::Null }
     }
 }
 
@@ -105,7 +122,7 @@ pub struct TaskRequest {
 
 impl TaskRequest {
     pub async fn from_request(
-        request: Request,
+        request: TaskRequestRaw,
         response_tx: oneshot::Sender<Result<(), BrokerError>>
     ) -> Result<Self, TaskRequestError> {
 

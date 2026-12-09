@@ -1,4 +1,4 @@
-use crate::{router::Request};
+use crate::{router::TaskRequestRaw};
 
 pub fn run_api_tests(n: usize) {
   tokio::spawn(async move {
@@ -7,9 +7,9 @@ pub fn run_api_tests(n: usize) {
 
         for i in 0..n {
             let task = match i % 3 {
-                0 => Request::new_empty_params("analyze_text".to_string()),
-                1 => Request::new_empty_params("process_image".to_string()),
-                _ => Request::new_empty_params("generate_report".to_string()),
+                0 => TaskRequestRaw::new_empty_params("analyze_text".to_string()),
+                1 => TaskRequestRaw::new_empty_params("process_image".to_string()),
+                _ => TaskRequestRaw::new_empty_params("generate_report".to_string()),
             };
 
             let task_json = serde_json::to_value(&task)
