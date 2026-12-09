@@ -12,8 +12,8 @@ use ratatui::{
     DefaultTerminal,
 };
 
-use crate::broker::{BrokerCommand, BrokerHandle, BrokerSnapshot};
-use crate::worker::WorkState;
+use crate::broker::channels::{BrokerCommand, BrokerHandle, BrokerSnapshot};
+use crate::worker::thread::WorkState;
 
 impl BrokerHandle {
     pub fn run(self, terminal: &mut DefaultTerminal) -> io::Result<()> {

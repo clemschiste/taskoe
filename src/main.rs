@@ -4,15 +4,16 @@ pub mod task;
 pub mod tui;
 pub mod tests;
 pub mod router;
-pub mod registry;
 
-use task::Task;
 use tokio::sync::{mpsc, watch};
-use crate::registry::{HandlerRegistry, analyze_text_handler, generate_report_handler, process_image_handler};
-use crate::broker::{Broker, BrokerHandle, BrokerSnapshot, Channel};
-use crate::task::{TaskBook};
-use crate::worker::{Skill, SkillBook, worker_loop};
-use crate::broker::broker_loop;
+use crate::worker::registry::*;
+use crate::broker::skill_book::SkillBook;
+use crate::broker::task_book::TaskBook;
+use crate::broker::thread::broker_loop;
+use crate::broker::broker::Broker;
+use crate::broker::channels::*; // usefull?
+use crate::worker::thread::worker_loop;
+use crate::worker::skills::Skill;
 use crate::router::router;
 use crate::tests::run_api_tests;
 

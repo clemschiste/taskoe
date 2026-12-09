@@ -8,8 +8,8 @@ use tokio::sync::mpsc::Sender;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use crate::broker::BrokerError;
-use crate::worker::Skill;
+use crate::broker::error::BrokerError;
+use crate::worker::skills::Skill;
 
 pub async fn router(address: &str, broker_request: Sender<TaskRequest>) -> anyhow::Result<()> {
     let router = Router::new()
@@ -27,23 +27,23 @@ pub async fn router(address: &str, broker_request: Sender<TaskRequest>) -> anyho
 async fn task_dispatch(
     State(broker_request): State<Sender<TaskRequest>>,
     Json(request): Json<Request>
-) -> Result<(), StatusCode> {
+) -> Result<(), (StatusCode, String)> {
 
     let (response_tx, response_rx) = oneshot::channel();
 
     let task_request = TaskRequest::from_request(request, response_tx)
         .await
-        .map_err(|_| {StatusCode::UNPROCESSABLE_ENTITY})?;
+        .map_err(|e| {(StatusCode::UNPROCESSABLE_ENTITY, format!("{:?}", e))})?;
 
-    broker_request.send(task_request).await.map_err(|_| { StatusCode::INTERNAL_SERVER_ERROR })?;
+    broker_request.send(task_request).await.map_err(|e| { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) })?;
 
     if let Ok(response) = response_rx.await {
         match response {
             Ok(()) => Ok(()),
-            Err(_) => Err(StatusCode::UNAUTHORIZED),
+            Err(e) => Err((StatusCode::UNAUTHORIZED, format!("{:?}", e))),
         }
     } else {
-        Err(StatusCode::INTERNAL_SERVER_ERROR)
+        Err((StatusCode::INTERNAL_SERVER_ERROR, "could not receive response".to_string()))
     }
 }
 
@@ -93,6 +93,7 @@ impl TaskRequest {
     }
 }
 
+#[derive(Debug)]
 pub enum TaskRequestError {
     InvalidSkill(String),
     InvalidParams(String),
