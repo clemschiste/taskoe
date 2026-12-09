@@ -1,4 +1,4 @@
-use crate::broker::broker::*;
+use crate::broker::model::*;
 use crate::broker::error::BrokerError;
 use crate::broker::task_book::TaskState;
 use crate::worker::thread::{WorkState, WorkerEvent};
@@ -10,7 +10,7 @@ pub async fn broker_loop(mut broker: Broker) {
             // Commands from tui
              
             Some(command) = broker.command_rx.recv() => {
-                if broker.handle_command(command) {
+                if broker.handle_command(command).unwrap() {
                     break;
                 }
             }

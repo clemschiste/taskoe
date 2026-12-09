@@ -5,12 +5,14 @@ pub mod tui;
 pub mod tests;
 pub mod router;
 
+use std::sync::{Arc, atomic::AtomicBool};
+
 use tokio::sync::{mpsc, watch};
 use crate::worker::registry::*;
 use crate::broker::skill_book::SkillBook;
 use crate::broker::task_book::TaskBook;
 use crate::broker::thread::broker_loop;
-use crate::broker::broker::Broker;
+use crate::broker::model::Broker;
 use crate::broker::channels::*; // usefull?
 use crate::worker::thread::worker_loop;
 use crate::worker::skills::Skill;
@@ -25,6 +27,9 @@ async fn main() -> anyhow::Result<()> {
     // Worker - Broker channels are stored in AppState
 
     let (command_tx, command_rx) = mpsc::channel(100);
+
+    // Shared between tui and broker (essentially for the /shutdown route to impact also the tui)
+    let shutdown_flag = Arc::new(AtomicBool::new(false));
     let initial_snapshot = BrokerSnapshot {
         workers: Vec::new(),
     };
@@ -33,12 +38,13 @@ async fn main() -> anyhow::Result<()> {
     let mut broker = Broker {
         command_rx,
         snapshot_tx,
-        request_channel: Channel::new(100), 
+        request_channel: Channel::new(100),
         event_channel: Channel::new(100),
         task_book: TaskBook::default(),
         skill_book: SkillBook::default(),
         workers: Vec::new(),
         exit: false,
+        shutdown_flag: shutdown_flag.clone(),
     };
 
     broker.publish_snapshot();
@@ -46,6 +52,7 @@ async fn main() -> anyhow::Result<()> {
     let broker_handle = BrokerHandle {
         command_tx,
         snapshot_rx,
+        shutdown_flag: shutdown_flag.clone(),
     };
 
     // Worker creation
@@ -57,8 +64,9 @@ async fn main() -> anyhow::Result<()> {
     // 
     // Router to receive tasks - lets call them requests later maybe
     let broker_request_tx = broker.request_channel.tx.clone();
+    let commands_request_tx = broker_handle.command_tx.clone();
     tokio::spawn(async move {
-        router("127.0.0.1:3000", broker_request_tx).await
+        router("127.0.0.1:3000", broker_request_tx, commands_request_tx).await
     });
 
     // each worker register its own capacities

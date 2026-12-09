@@ -8,13 +8,25 @@ use tokio::sync::mpsc::Sender;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+use crate::broker::channels::BrokerCommand;
 use crate::broker::error::BrokerError;
 use crate::worker::skills::Skill;
 
-pub async fn router(address: &str, broker_request: Sender<TaskRequest>) -> anyhow::Result<()> {
+pub async fn router(
+    address: &str,
+    task_pipe: Sender<TaskRequest>,
+    commands_pipe: Sender<BrokerCommand>
+) -> anyhow::Result<()> {
+
+    let pipe = Pipe {
+        task_pipe,
+        commands_pipe
+    };
+
     let router = Router::new()
-        .route("/task", post(task_dispatch))
-        .with_state(broker_request);
+        .route("/task", post(task_request))
+        .route("/shutdown", post(shutdown_request))
+        .with_state(pipe);
 
     let listener = TcpListener::bind(address).await?;
     // println!("Server available at: {address}");
@@ -24,8 +36,15 @@ pub async fn router(address: &str, broker_request: Sender<TaskRequest>) -> anyho
     Ok(())
 }
 
-async fn task_dispatch(
-    State(broker_request): State<Sender<TaskRequest>>,
+/// Pipe to communicate with the Broker
+#[derive(Clone)]
+pub struct Pipe {
+    task_pipe: Sender<TaskRequest>,
+    commands_pipe: Sender<BrokerCommand>,
+}
+
+async fn task_request(
+    State(pipe): State<Pipe>,
     Json(request): Json<Request>
 ) -> Result<(), (StatusCode, String)> {
 
@@ -35,7 +54,7 @@ async fn task_dispatch(
         .await
         .map_err(|e| {(StatusCode::UNPROCESSABLE_ENTITY, format!("{:?}", e))})?;
 
-    broker_request.send(task_request).await.map_err(|e| { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) })?;
+    pipe.task_pipe.send(task_request).await.map_err(|e| { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) })?;
 
     if let Ok(response) = response_rx.await {
         match response {
@@ -45,6 +64,16 @@ async fn task_dispatch(
     } else {
         Err((StatusCode::INTERNAL_SERVER_ERROR, "could not receive response".to_string()))
     }
+}
+
+async fn shutdown_request(
+    State(pipe): State<Pipe>,
+) -> Result<(), (StatusCode, String)> {
+
+    let command = BrokerCommand::Shutdown;
+    pipe.commands_pipe.send(command).await.map_err(|e| { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) })?;
+
+    Ok(())
 }
 
 

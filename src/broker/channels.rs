@@ -1,3 +1,5 @@
+use std::sync::{Arc, atomic::AtomicBool};
+
 use tokio::sync::{
     mpsc::{self, channel, Receiver, Sender},
     watch,
@@ -29,6 +31,7 @@ impl<T> Channel<T> {
 pub struct BrokerHandle {
     pub command_tx: mpsc::Sender<BrokerCommand>,
     pub snapshot_rx: watch::Receiver<BrokerSnapshot>,
+    pub shutdown_flag: Arc<AtomicBool>,
 }
 
 pub enum BrokerCommand {

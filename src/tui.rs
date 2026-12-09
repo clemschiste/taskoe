@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
@@ -20,6 +21,11 @@ impl BrokerHandle {
         let mut running = true;
 
         while running {
+            // Le broker a demandé l'arrêt (via HTTP /shutdown ou autre) : on quitte le TUI.
+            if self.shutdown_flag.load(Ordering::Acquire) {
+                break;
+            }
+
             // Récupère une copie du dernier état publié par le broker.
             let snapshot = self.snapshot_rx.borrow().clone();
 

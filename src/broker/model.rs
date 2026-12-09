@@ -1,3 +1,8 @@
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
 use crate::broker::channels::*;
 use crate::broker::error::BrokerError;
 use crate::broker::skill_book::SkillBook;
@@ -11,9 +16,9 @@ use uuid::Uuid;
 use crate::{
     router::TaskRequest,
     task::Task,
+    worker::model::Worker,
     worker::skills::Skill,
     worker::thread::{WorkState, WorkerEvent},
-    worker::worker::Worker,
 };
 
 #[derive(Debug)]
@@ -34,6 +39,8 @@ pub struct Broker {
     pub workers: Vec<Worker>,
     /// Exit tui
     pub exit: bool,
+    /// Signal shared with the TUI to tell it to quit when the broker shuts down
+    pub shutdown_flag: Arc<AtomicBool>,
 }
 
 impl Broker {
@@ -191,10 +198,19 @@ impl Broker {
         score
     }
 
-    pub fn handle_command(&self, command: BrokerCommand) -> bool {
+    pub fn handle_command(&mut self, command: BrokerCommand) -> Result<bool, BrokerError> {
         match command {
-            BrokerCommand::RegisterWorker { capabilities: _ } => false,
-            BrokerCommand::Shutdown => true,
+            BrokerCommand::RegisterWorker { capabilities } => {
+                let skill_list = Skill::try_convert_list_to_skills(capabilities)
+                    .map_err(|e| BrokerError::SkillError(e.to_string()))?;
+                self.register_worker(skill_list);
+
+                Ok(false)
+            }
+            BrokerCommand::Shutdown => {
+                self.shutdown_flag.store(true, Ordering::Release);
+                Ok(true)
+            }
         }
     }
 }

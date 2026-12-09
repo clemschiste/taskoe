@@ -38,6 +38,16 @@ impl Skill {
 
         Ok(Skill { name })
     }
+
+    pub fn try_convert_list_to_skills(list: Vec<String>) -> Result<Vec<Skill>, SkillError> {
+        let mut skill_list = Vec::new();
+        for capacity in list {
+            let value = Skill::new(capacity)?;
+            skill_list.push(value);
+        }
+
+        Ok(skill_list)
+    }
 }
 
 #[derive(Debug, PartialEq, thiserror::Error)]
