@@ -57,7 +57,7 @@ impl BrokerHandle {
 
 impl Widget for &BrokerSnapshot {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let title = Line::from(vec![" TASKFORGE ".bold(), "WORKER MONITOR".dark_gray()]);
+        let title = Line::from(vec![" TASKOE ".bold(), "WORKER MONITOR".dark_gray()]);
 
         let mut lines = vec![
             title,

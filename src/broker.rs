@@ -103,11 +103,11 @@ impl Broker {
         });
     }
 
-    pub fn find_skill(&self, name: String) -> Result<&Skill, BrokerError> {
-        if let Some(skill) = self.skill_book.table.keys().find(|skill| skill.name == name) {
+    pub fn try_find_skill(&self, request_skill: &Skill) -> Result<&Skill, BrokerError> {
+        if let Some(skill) = self.skill_book.table.keys().find(|skill| skill.name == request_skill.name) {
             Ok(skill)
         } else {
-            Err(BrokerError::SkillError(format!("the skill named {} does not exist", name)))
+            Err(BrokerError::SkillError(format!("the skill named {} does not exist", request_skill.name)))
         }
     }
 
@@ -121,10 +121,10 @@ impl Broker {
         }
     }
 
-    pub fn convert_request_to_task(&self, request: TaskRequest) -> Result<Task, BrokerError> {
-        let skill_name = request.skill.clone();
+    pub fn try_convert_to_task(&self, request: TaskRequest) -> Result<Task, BrokerError> {
+        let requested_skill = request.skill.clone();
 
-        if let Ok(skill) = self.find_skill(skill_name) {
+        if let Ok(skill) = self.try_find_skill(&requested_skill) {
             Ok(
                 Task {
                     id: Uuid::new_v4(),
@@ -135,7 +135,7 @@ impl Broker {
         } else {
             Err(
                 BrokerError::SkillError(
-                    format!("could not accept request: the skill {} is unknown to workers", request.skill)
+                    format!("could not accept request: the skill {} is unknown to workers", request.skill.name)
                 )
             )                
         }
@@ -145,7 +145,7 @@ impl Broker {
     /// - 1) Worker is declared able to do the said task,
     /// - 2) Worker is idle,
     /// - 3) Worker is processing, and the channel is not full
-    pub fn dispatch_task(&self, task: &Task) -> Result<&Worker, BrokerError> {
+    pub fn dispatch(&self, task: &Task) -> Result<&Worker, BrokerError> {
         let best_worker = self.workers
             .iter()
             .filter(|w| w.skills.contains(&task.expected_skill))
@@ -229,17 +229,9 @@ pub async fn broker_loop(mut broker: Broker) {
             // Should convert request or cancel it
             Some(task_request) = broker.request_channel.rx.recv() => {
 
-                if let Ok(task) = broker.convert_request_to_task(task_request) {
-                    // let n = task_tx_list.len();
-                    // if n == 0 {
-                    //     eprintln!("No worker available for this task.");
-                    //     continue;
-                    // }
+                if let Ok(task) = broker.try_convert_to_task(task_request) {
 
-                    // let idx = next_worker % n;
-                    // next_worker += 1;
-
-                    if let Ok(worker) = broker.dispatch_task(&task) {
+                    if let Ok(worker) = broker.dispatch(&task) {
                         if let Err(e) = worker.task_tx.send(task).await {
                             eprintln!("Failed sending task to worker #{}: {e}", worker.id);
                         }
@@ -290,6 +282,7 @@ pub fn state_update(event: WorkerEvent, broker: &mut Broker) -> anyhow::Result<(
     Ok(())
 }
 
+#[derive(Debug)]
 pub enum BrokerError {
     SkillError(String),
     WorkerError(String),

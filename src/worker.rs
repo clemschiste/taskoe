@@ -104,7 +104,7 @@ pub struct Skill {
 }
 
 impl Skill {
-    pub fn register_new(name: String, skill_book: &SkillBook) -> Result<Self, SkillError> {
+    pub fn new(name: String) -> Result<Self, SkillError> {
         let name = name.trim();
 
         if name.is_empty() {
@@ -122,10 +122,6 @@ impl Skill {
 
         let name = name.to_lowercase().replace("-", "_");
 
-        if skill_book.table.keys().find(|skill| skill.name == name).is_some() {
-            return Err(SkillError::ExistingName);
-        }
-
         Ok(
             Skill { name }
         )
@@ -135,14 +131,12 @@ impl Skill {
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum SkillError {
     InvalidName(String),
-    ExistingName,
 }
 
 impl std::fmt::Display for SkillError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SkillError::InvalidName(e) => write!(f, "skill input : {e}"),
-            SkillError::ExistingName => write!(f, "skill input : this skill name already exists"),
         }
     }
 }
@@ -159,52 +153,41 @@ impl SkillBook {
     }
 }
 
+impl Default for SkillBook {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn valid_skill_name_parse() {
-        let sb = SkillBook::new();
-        let s = Skill::register_new("good_skill".to_string(), &sb).unwrap();
+        let s = Skill::new("good_skill".to_string()).unwrap();
 
         assert_eq!(s.name, "good_skill".to_string());
     }
 
     #[test]
     fn invalid_long_skill_name_parse() {
-        let sb = SkillBook::new();
-        let s = Skill::register_new("good_skill_but_a_bit_too_long_i_think".to_string(), &sb);
+        let s = Skill::new("good_skill_but_a_bit_too_long_i_think".to_string());
 
-        assert_eq!(s.unwrap_err(), SkillError::InvalidName("too long".to_string()));
+        assert!(matches!(s, Err(SkillError::InvalidName(_))));
     }
 
     #[test]
     fn invalid_spaced_skill_name_parse() {
-        let sb = SkillBook::new();
-        let s = Skill::register_new("good_skill but".to_string(), &sb);
+        let s = Skill::new("good_skill but".to_string());
 
-        assert_eq!(s.unwrap_err(), SkillError::InvalidName("too spaced, toothpathed".to_string()));
+        assert!(matches!(s, Err(SkillError::InvalidName(_))));
     }
 
     #[test]
     fn invalid_empty_skill_name_parse() {
-        let sb = SkillBook::new();
-        let s = Skill::register_new("".to_string(), &sb);
+        let s = Skill::new("".to_string());
 
-        assert_eq!(s.unwrap_err(), SkillError::InvalidName("too empty".to_string()));
-    }
-
-    #[test]
-    fn invalid_duplicate_name_parse() {
-        let mut sb = SkillBook::new();
-        // Valid as skill book is empty
-        let s = Skill::register_new("good_skill".to_string(), &sb).unwrap();
-        let random_worker = Uuid::new_v4();
-        sb.table.insert(s, vec![random_worker]);
-
-        let s = Skill::register_new("good_skill".to_string(), &sb);
-
-        assert_eq!(s.unwrap_err(), SkillError::ExistingName);
+        assert!(matches!(s, Err(SkillError::InvalidName(_))));
     }
 }

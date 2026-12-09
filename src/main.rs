@@ -35,7 +35,7 @@ async fn main() -> anyhow::Result<()> {
         request_channel: Channel::new(100), 
         event_channel: Channel::new(100),
         task_book: TaskBook::default(),
-        skill_book: SkillBook::new(),
+        skill_book: SkillBook::default(),
         workers: Vec::new(),
         exit: false,
     };
@@ -49,9 +49,9 @@ async fn main() -> anyhow::Result<()> {
 
     // Worker creation
     let (worker_id, worker_rx, event_tx) = broker.register_worker(vec![
-        Skill::register_new("analyze_text".to_string(), &broker.skill_book)?,
-        Skill::register_new("process_image".to_string(), &broker.skill_book)?,
-        Skill::register_new("generate_report".to_string(), &broker.skill_book)?,
+        Skill::new("analyze_text".to_string())?,
+        Skill::new("process_image".to_string())?,
+        Skill::new("generate_report".to_string())?,
     ]);
     // 
     // Router to receive tasks - lets call them requests later maybe

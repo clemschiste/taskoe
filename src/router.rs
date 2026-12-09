@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::Sender;
 use serde_json::Value;
+use tokio::sync::oneshot;
+
+use crate::broker::BrokerError;
+use crate::worker::Skill;
 
 pub async fn router(address: &str, broker_request: Sender<TaskRequest>) -> anyhow::Result<()> {
     let router = Router::new()
@@ -22,12 +26,25 @@ pub async fn router(address: &str, broker_request: Sender<TaskRequest>) -> anyho
 
 async fn task_dispatch(
     State(broker_request): State<Sender<TaskRequest>>,
-    Json(task_request): Json<TaskRequest>
+    Json(request): Json<Request>
 ) -> Result<(), StatusCode> {
+
+    let (response_tx, response_rx) = oneshot::channel();
+
+    let task_request = TaskRequest::from_request(request, response_tx)
+        .await
+        .map_err(|_| {StatusCode::UNPROCESSABLE_ENTITY})?;
 
     broker_request.send(task_request).await.map_err(|_| { StatusCode::INTERNAL_SERVER_ERROR })?;
 
-    Ok(())
+    if let Ok(response) = response_rx.await {
+        match response {
+            Ok(()) => Ok(()),
+            Err(_) => Err(StatusCode::UNAUTHORIZED),
+        }
+    } else {
+        Err(StatusCode::INTERNAL_SERVER_ERROR)
+    }
 }
 
 
@@ -39,13 +56,44 @@ async fn task_dispatch(
 // We would need a shared state of the skills via Arc so that we can pass it
 // - 
 #[derive(Serialize, Deserialize, Debug)]
-pub struct TaskRequest {
-    pub skill: String,
+pub struct Request {
+    pub skill_name: String,
     pub params: Value,
 }
 
-impl TaskRequest {
+impl Request {
     pub fn new_empty_params(name: String) -> Self {
-        TaskRequest { skill: name, params: serde_json::Value::Null }
+        Request { skill_name: name, params: serde_json::Value::Null }
     }
+}
+
+#[derive(Debug)]
+pub struct TaskRequest {
+    pub skill: Skill,
+    pub params: Value,
+    pub response_tx: oneshot::Sender<Result<(), BrokerError>>
+}
+
+impl TaskRequest {
+    pub async fn from_request(
+        request: Request,
+        response_tx: oneshot::Sender<Result<(), BrokerError>>
+    ) -> Result<Self, TaskRequestError> {
+
+        let skill = Skill::new(request.skill_name).map_err(|e| TaskRequestError::InvalidSkill(e.to_string()))?;
+
+        Ok(
+            TaskRequest {
+            skill,
+            params: request.params,
+            response_tx,
+            }
+        )
+        
+    }
+}
+
+pub enum TaskRequestError {
+    InvalidSkill(String),
+    InvalidParams(String),
 }
