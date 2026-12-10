@@ -5,17 +5,13 @@ use tokio::sync::mpsc::{Sender, Receiver};
 
 /// Boucle de traitement d'un worker : attend des tâches sur son receiver,
 /// signale le début/la fin via le channel d'événements du broker.
-pub async fn worker_loop(
-    worker: Worker,
-    mut rx: Receiver<Task>,
-    worker_tx: Sender<WorkerEvent>,
-) {
-    while let Some(task) = rx.recv().await {
+pub async fn worker_loop(mut handle: WorkerHandle) {
+    while let Some(task) = handle.worker_rx.recv().await {
 
-        if worker_tx
+        if handle.worker_tx
             .send(WorkerEvent::TaskStarted {
                 task_id: task.id,
-                worker_id: worker.id,
+                worker_id: handle.worker.id,
             })
             .await
             .is_err()
@@ -24,12 +20,11 @@ pub async fn worker_loop(
         }
 
         tokio::time::sleep(Duration::from_millis(100)).await;
-        if let Ok(result) = tokio::process::Command::new(&worker.executable).output().await {
-            println!("{:?}", result);
-            if worker_tx
+        if let Ok(result) = tokio::process::Command::new(&handle.worker.executable).output().await {
+            if handle.worker_tx
                 .send(WorkerEvent::TaskCompleted {
                     task_id: task.id,
-                    worker_id: worker.id,
+                    worker_id: handle.worker.id,
                 })
                 .await
                 .is_err()
@@ -56,3 +51,10 @@ pub enum WorkerEvent {
     TaskFailed { task_id: Uuid, worker_id: Uuid, error: String },
 }
 
+
+#[derive(Debug)]
+pub struct WorkerHandle {
+    pub worker: Worker,
+    pub worker_rx: Receiver<Task>,
+    pub worker_tx: Sender<WorkerEvent>,
+}

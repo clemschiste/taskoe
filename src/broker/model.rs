@@ -1,19 +1,17 @@
 use std::{
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
+    collections::HashMap, path::PathBuf, sync::{
+        Arc, atomic::{AtomicBool, Ordering},
     },
 };
 
-use crate::broker::channels::*;
+use crate::{broker::channels::*, worker::{thread::WorkerHandle, thread::worker_loop}};
 use crate::broker::error::BrokerError;
 use crate::broker::skill_book::SkillBook;
 use crate::broker::task_book::TaskBook;
-use tokio::sync::{
-    mpsc::{self, Receiver, Sender},
+use tokio::{sync::{
+    mpsc::{self, Receiver},
     watch,
-};
+}, task::JoinHandle};
 use uuid::Uuid;
 
 use crate::{
@@ -40,6 +38,8 @@ pub struct Broker {
     pub skill_book: SkillBook,
     /// List of available workers
     pub workers: Vec<Worker>,
+    /// Store the thread handle of each worker loop
+    pub worker_handles: HashMap<Uuid, JoinHandle<()>>,
     /// Exit tui
     pub exit: bool,
     /// Signal shared with the TUI to tell it to quit when the broker shuts down
@@ -59,7 +59,7 @@ impl Broker {
         &mut self,
         skills: Vec<Skill>,
         executable_path: PathBuf,
-    ) -> (Worker, Receiver<Task>, Sender<WorkerEvent>) {
+    ) -> WorkerHandle {
         let id = self.generate_id();
         let task_channel = Channel::from_tuple(mpsc::channel::<Task>(100));
 
@@ -80,7 +80,12 @@ impl Broker {
         self.workers.push(worker.clone());
         self.publish_snapshot();
 
-        (worker, task_channel.rx, self.event_channel.tx.clone())
+        WorkerHandle {
+            worker,
+            worker_rx: task_channel.rx,
+            worker_tx: self.event_channel.tx.clone()
+        }
+
     }
 
     /// Update worker status providing (broker only on rx_event)
@@ -108,17 +113,20 @@ impl Broker {
     /// Publish snapshot (shared with TUI) in the watch channel.
     pub fn publish_snapshot(&self) {
         self.snapshot_tx.send_replace(BrokerSnapshot {
-            workers: self
-                .workers
-                .iter()
-                .map(|worker| WorkerSnapshot {
-                    id: worker.id,
-                    status: worker.status,
-                    current_task: worker.current_task,
-                    completed_task: worker.completed_task,
-                })
-                .collect(),
+            workers: self.get_worker_snapshot(),
         });
+    }
+
+    pub fn get_worker_snapshot(&self) -> Vec<WorkerSnapshot> {
+        self.workers
+            .iter()
+            .map(|worker| WorkerSnapshot {
+                id: worker.id,
+                status: worker.status,
+                current_task: worker.current_task,
+                completed_task: worker.completed_task,
+            })
+            .collect()
     }
 
     pub fn try_find_skill(&self, request_skill: &Skill) -> Result<&Skill, BrokerError> {
@@ -191,6 +199,27 @@ impl Broker {
         }
     }
 
+    pub fn store_thread_handle(&mut self, worker_id: Uuid, handle: JoinHandle<()>) {
+        self.worker_handles.insert(worker_id, handle);
+    }
+
+    /// Remove worker from the worker list, from the task book and from the joinhandle hashmap
+    pub fn remove_worker(&mut self, worker_id: Uuid) -> Result<(), BrokerError> {
+        // delete from worker vector
+        if let Some(idx) = self.workers.iter().position(|w| w.id == worker_id) {
+            self.workers.remove(idx);
+        } else {
+            return Err(BrokerError::WorkerError("could not delete worker".to_string()))
+        }
+
+        // delete from handle hashmap and task book
+        self.worker_handles.remove(&worker_id);
+        self.task_book.table.remove(&worker_id);
+
+        Ok(())
+        
+    }
+
     /// To be improved... a lot
     fn calculate_score(&self, worker: &Worker) -> f32 {
         let mut score: f32 = 0.0;
@@ -211,7 +240,15 @@ impl Broker {
             } => {
                 let skill_list = Skill::try_convert_list_to_skills(capabilities)
                     .map_err(|e| BrokerError::SkillError(e.to_string()))?;
-                self.register_worker(skill_list, executable);
+
+                let worker_handle = self.register_worker(skill_list, executable);
+                let worker_id = worker_handle.worker.id;
+
+                let handle = tokio::spawn(async move {
+                    worker_loop(worker_handle).await
+                });
+
+                self.store_thread_handle(worker_id, handle);
 
                 Ok(false)
             }

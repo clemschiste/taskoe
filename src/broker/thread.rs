@@ -18,15 +18,21 @@ pub async fn broker_loop(mut broker: Broker) {
             // Should convert request or cancel it
             Some(task_request) = broker.request_channel.rx.recv() => {
 
-                // Try convert task i to the brokerf it does not -> Send error response
+                // Try convert task to the broker if it does not -> Send error response
                 if let Ok(task) = broker.try_convert_to_task(&task_request) {
 
 
                     // Try to dispatch the task to workers. If no worker can execute -> Send error response
                     // If a worker is found -> Send Ok response
                     if let Ok(worker) = broker.dispatch(&task) {
-                        if let Err(e) = worker.task_tx.send(task).await {
-                            eprintln!("Failed sending task to worker #{}: {e}", worker.id);
+                        let worker_id = worker.id;
+                        let task_tx = worker.task_tx.clone();
+
+                        if let Err(e) = task_tx.send(task).await {
+                            eprintln!("Failed sending task to worker #{}: {e}", worker_id);
+                            if let Err(e) = broker.remove_worker(worker_id) {
+                                eprintln!("Failed to delete dead worker #{}: {e}", worker_id)
+                            };
                         } else {
                             task_request.response_tx.send(Ok(()))
                                 .expect("cannot communicate response");

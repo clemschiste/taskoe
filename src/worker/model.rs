@@ -11,7 +11,7 @@ use crate::worker::thread::WorkState;
 pub struct Worker {
     /// Id of the worker
     pub id: Uuid,
-    /// Task channel of the worker
+    /// Task channel of the worker (used by the broker)
     pub task_tx: Sender<Task>,
     pub status: WorkState,
     pub executable: PathBuf,

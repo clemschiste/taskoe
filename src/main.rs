@@ -5,6 +5,7 @@ pub mod tui;
 pub mod tests;
 pub mod router;
 
+use std::collections::HashMap;
 use std::sync::{Arc, atomic::AtomicBool};
 
 use tokio::sync::{mpsc, watch};
@@ -42,6 +43,7 @@ async fn main() -> anyhow::Result<()> {
         task_book: TaskBook::default(),
         skill_book: SkillBook::default(),
         workers: Vec::new(),
+        worker_handles: HashMap::new(),
         exit: false,
         shutdown_flag: shutdown_flag.clone(),
     };
@@ -55,7 +57,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     // Worker creation
-    let (worker, worker_rx, event_tx) = broker.register_worker(vec![
+    let worker_handle = broker.register_worker(vec![
         Skill::new("analyze_text".to_string())?,
         Skill::new("process_image".to_string())?,
         Skill::new("generate_report".to_string())?,
@@ -69,7 +71,7 @@ async fn main() -> anyhow::Result<()> {
     });
 
     tokio::spawn(async move {
-        worker_loop(worker, worker_rx, event_tx).await
+        worker_loop(worker_handle).await
     });
 
     // Broker loop, access worker channels from the state

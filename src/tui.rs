@@ -70,7 +70,8 @@ impl Widget for &BrokerSnapshot {
             Line::from(""),
             Line::from(vec![
                 format!("{:<12}", "WORKER").dark_gray().bold(),
-                format!("{:<16}", "STATUS").dark_gray().bold(),
+                format!("{:<12}", "STATUS").dark_gray().bold(),
+                format!("{:<12}", "TASK").dark_gray().bold(),
                 "COMPLETED".dark_gray().bold(),
             ]),
             Line::from("─".repeat(42)).dark_gray(),
@@ -88,9 +89,18 @@ impl Widget for &BrokerSnapshot {
                 WorkState::Offline => "OFFLINE".red(),
             };
 
+            let task_id = {
+                if let Some(task) = &worker.current_task {
+                    &task.to_string()[..8]
+                } else {
+                    "NO TASK"
+                }
+            };
+
             lines.push(Line::from(vec![
                 format!("{:<12}", short_id).cyan(),
-                format!("{:<16}", status).into(),
+                format!("{:<12}", status).into(),
+                format!("{:<12}", task_id).green(),
                 format!("{}", worker.completed_task).into(),
             ]));
         }
