@@ -1,16 +1,14 @@
-use crate::worker::registry::HandlerRegistry;
-use crate::task::Task;
+use crate::{task::Task, worker::model::Worker};
 use std::time::Duration;
-use tokio::sync::mpsc::self;
 use uuid::Uuid;
+use tokio::sync::mpsc::{Sender, Receiver};
 
 /// Boucle de traitement d'un worker : attend des tâches sur son receiver,
 /// signale le début/la fin via le channel d'événements du broker.
 pub async fn worker_loop(
-    id: Uuid,
-    mut rx: mpsc::Receiver<Task>,
-    worker_tx: mpsc::Sender<WorkerEvent>,
-    registry: HandlerRegistry,
+    worker: Worker,
+    mut rx: Receiver<Task>,
+    worker_tx: Sender<WorkerEvent>,
 ) {
    
     while let Some(task) = rx.recv().await {
@@ -18,7 +16,7 @@ pub async fn worker_loop(
         if worker_tx
             .send(WorkerEvent::TaskStarted {
                 task_id: task.id,
-                worker_id: id,
+                worker_id: worker.id,
             })
             .await
             .is_err()
@@ -27,18 +25,12 @@ pub async fn worker_loop(
         }
 
         tokio::time::sleep(Duration::from_millis(100)).await;
-
-        if let Err(e) = registry.execute(task.expected_skill.name.as_str(), task.params).await &&
-            worker_tx.send(WorkerEvent::TaskFailed { task_id: task.id, worker_id: id, error: e.to_string() }).await.is_err() {
-
-            break;
-        }
-        
+        tokio::process::Command::new(&worker.executable);
 
         if worker_tx
             .send(WorkerEvent::TaskCompleted {
                 task_id: task.id,
-                worker_id: id,
+                worker_id: worker.id,
             })
             .await
             .is_err()

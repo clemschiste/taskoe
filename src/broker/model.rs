@@ -1,6 +1,9 @@
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 use crate::broker::channels::*;
@@ -55,7 +58,8 @@ impl Broker {
     pub fn register_worker(
         &mut self,
         skills: Vec<Skill>,
-    ) -> (Uuid, Receiver<Task>, Sender<WorkerEvent>) {
+        executable_path: PathBuf,
+    ) -> (Worker, Receiver<Task>, Sender<WorkerEvent>) {
         let id = self.generate_id();
         let task_channel = Channel::from_tuple(mpsc::channel::<Task>(100));
 
@@ -67,15 +71,16 @@ impl Broker {
             id,
             task_tx: task_channel.tx,
             status: WorkState::Idle,
+            executable: executable_path,
             skills,
             current_task: None,
             completed_task: 0,
         };
 
-        self.workers.push(worker);
+        self.workers.push(worker.clone());
         self.publish_snapshot();
 
-        (id, task_channel.rx, self.event_channel.tx.clone())
+        (worker, task_channel.rx, self.event_channel.tx.clone())
     }
 
     /// Update worker status providing (broker only on rx_event)
@@ -200,10 +205,13 @@ impl Broker {
 
     pub fn handle_command(&mut self, command: BrokerCommand) -> Result<bool, BrokerError> {
         match command {
-            BrokerCommand::RegisterWorker { capabilities } => {
+            BrokerCommand::RegisterWorker {
+                executable,
+                capabilities,
+            } => {
                 let skill_list = Skill::try_convert_list_to_skills(capabilities)
                     .map_err(|e| BrokerError::SkillError(e.to_string()))?;
-                self.register_worker(skill_list);
+                self.register_worker(skill_list, executable);
 
                 Ok(false)
             }

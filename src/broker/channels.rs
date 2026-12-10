@@ -1,4 +1,7 @@
-use std::sync::{Arc, atomic::AtomicBool};
+use std::{
+    path::PathBuf,
+    sync::{atomic::AtomicBool, Arc},
+};
 
 use tokio::sync::{
     mpsc::{self, channel, Receiver, Sender},
@@ -36,7 +39,10 @@ pub struct BrokerHandle {
 
 pub enum BrokerCommand {
     Shutdown,
-    RegisterWorker { capabilities: Vec<String> },
+    RegisterWorker {
+        executable: PathBuf,
+        capabilities: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug)]

@@ -5,10 +5,10 @@ pub mod tui;
 pub mod tests;
 pub mod router;
 
+use std::path::PathBuf;
 use std::sync::{Arc, atomic::AtomicBool};
 
 use tokio::sync::{mpsc, watch};
-use crate::worker::registry::*;
 use crate::broker::skill_book::SkillBook;
 use crate::broker::task_book::TaskBook;
 use crate::broker::thread::broker_loop;
@@ -56,11 +56,11 @@ async fn main() -> anyhow::Result<()> {
     };
 
     // Worker creation
-    let (worker_id, worker_rx, event_tx) = broker.register_worker(vec![
+    let (worker, worker_rx, event_tx) = broker.register_worker(vec![
         Skill::new("analyze_text".to_string())?,
         Skill::new("process_image".to_string())?,
         Skill::new("generate_report".to_string())?,
-    ]);
+    ], PathBuf::new());
     // 
     // Router to receive tasks - lets call them requests later maybe
     let broker_request_tx = broker.request_channel.tx.clone();
@@ -69,15 +69,8 @@ async fn main() -> anyhow::Result<()> {
         router("127.0.0.1:3000", broker_request_tx, commands_request_tx).await
     });
 
-    // each worker register its own capacities
-    // can be selected via tui but now we do it manually
-    let mut handler_registry = HandlerRegistry::default();
-    handler_registry.register("analyze_text", analyze_text_handler);
-    handler_registry.register("process_image", process_image_handler);
-    handler_registry.register("generate_report", generate_report_handler);
-
     tokio::spawn(async move {
-        worker_loop(worker_id, worker_rx, event_tx, handler_registry).await
+        worker_loop(worker, worker_rx, event_tx).await
     });
 
     // Broker loop, access worker channels from the state

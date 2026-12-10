@@ -18,7 +18,7 @@ pub async fn broker_loop(mut broker: Broker) {
             // Should convert request or cancel it
             Some(task_request) = broker.request_channel.rx.recv() => {
 
-                // Try convert task if it does not -> Send error response
+                // Try convert task i to the brokerf it does not -> Send error response
                 if let Ok(task) = broker.try_convert_to_task(&task_request) {
 
 

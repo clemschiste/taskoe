@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use crate::task::Task;
 use tokio::sync::mpsc::Sender;
 use uuid::Uuid;
@@ -7,10 +9,12 @@ use crate::worker::thread::WorkState;
 
 #[derive(Debug, Clone)]
 pub struct Worker {
+    /// Id of the worker
     pub id: Uuid,
-    /// To send task to this specific worker
+    /// Task channel of the worker
     pub task_tx: Sender<Task>,
     pub status: WorkState,
+    pub executable: PathBuf,
     pub skills: Vec<Skill>,
     pub current_task: Option<Uuid>,
     pub completed_task: usize,

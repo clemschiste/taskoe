@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use axum::Json;
 use axum::extract::State;
 use axum::routing::post;
@@ -82,7 +84,11 @@ async fn new_worker_request(
     Json(worker_post): Json<WorkerPost>
 ) -> Result<(), (StatusCode, String)> {
 
-    let command = BrokerCommand::RegisterWorker { capabilities: worker_post.capabilities };
+    let command = BrokerCommand::RegisterWorker {
+        capabilities: worker_post.capabilities,
+        executable:  worker_post.executable
+    };
+
     pipe.commands_pipe.send(command).await.map_err(|e| { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) })?;
 
     Ok(())
@@ -99,6 +105,7 @@ async fn new_worker_request(
 #[derive(Serialize, Deserialize, Debug)]
 pub struct WorkerPost {
     pub capabilities: Vec<String>,
+    pub executable: PathBuf,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
