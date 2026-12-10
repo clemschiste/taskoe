@@ -5,7 +5,6 @@ pub mod tui;
 pub mod tests;
 pub mod router;
 
-use std::path::PathBuf;
 use std::sync::{Arc, atomic::AtomicBool};
 
 use tokio::sync::{mpsc, watch};
@@ -60,7 +59,7 @@ async fn main() -> anyhow::Result<()> {
         Skill::new("analyze_text".to_string())?,
         Skill::new("process_image".to_string())?,
         Skill::new("generate_report".to_string())?,
-    ], PathBuf::new());
+    ], "./../calculus/calculus".to_string().into());
     // 
     // Router to receive tasks - lets call them requests later maybe
     let broker_request_tx = broker.request_channel.tx.clone();

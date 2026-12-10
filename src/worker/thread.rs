@@ -10,7 +10,6 @@ pub async fn worker_loop(
     mut rx: Receiver<Task>,
     worker_tx: Sender<WorkerEvent>,
 ) {
-   
     while let Some(task) = rx.recv().await {
 
         if worker_tx
@@ -25,16 +24,19 @@ pub async fn worker_loop(
         }
 
         tokio::time::sleep(Duration::from_millis(100)).await;
-        tokio::process::Command::new(&worker.executable);
-
-        if worker_tx
-            .send(WorkerEvent::TaskCompleted {
-                task_id: task.id,
-                worker_id: worker.id,
-            })
-            .await
-            .is_err()
-        {
+        if let Ok(result) = tokio::process::Command::new(&worker.executable).output().await {
+            println!("{:?}", result);
+            if worker_tx
+                .send(WorkerEvent::TaskCompleted {
+                    task_id: task.id,
+                    worker_id: worker.id,
+                })
+                .await
+                .is_err()
+            {
+                break;
+            }
+        } else {
             break;
         }
     }
