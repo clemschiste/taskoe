@@ -6,12 +6,15 @@ use std::{
 
 use tokio::sync::{
     mpsc::{self, channel, Receiver, Sender},
-    watch,
+    oneshot, watch,
 };
 use uuid::Uuid;
 
-use crate::broker::task_book::TaskStateLabel;
-use crate::worker::{skills::Skill, thread::WorkState};
+use crate::{
+    broker::error::BrokerError,
+    worker::{skills::Skill, thread::WorkState},
+};
+use crate::{broker::task_book::TaskStateLabel, router::TaskResponse};
 
 #[derive(Debug)]
 pub struct Channel<T> {
@@ -44,6 +47,10 @@ pub enum BrokerCommand {
     RegisterWorker {
         executable: PathBuf,
         capabilities: Vec<String>,
+    },
+    TaskResult {
+        task_id: Uuid,
+        response_tx: oneshot::Sender<Result<TaskResponse, BrokerError>>,
     },
 }
 

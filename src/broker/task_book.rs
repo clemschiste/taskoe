@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::time::SystemTime;
 use uuid::Uuid;
@@ -23,6 +25,7 @@ impl TaskBook {
                 skill_name,
                 created_at: now,
                 updated_at: now,
+                result: None,
             },
         );
     }
@@ -54,9 +57,10 @@ pub struct TaskEntry {
     pub skill_name: String,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
+    pub result: Option<Value>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum TaskState {
     Queued,
     Processing { worker_id: Uuid },
@@ -65,7 +69,7 @@ pub enum TaskState {
     Failed { error: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskStateLabel {
     Queued,
     Processing,
@@ -230,10 +234,7 @@ mod tests {
             .color(),
             ratatui::style::Color::Yellow
         );
-        assert_eq!(
-            TaskState::Completed.color(),
-            ratatui::style::Color::Green
-        );
+        assert_eq!(TaskState::Completed.color(), ratatui::style::Color::Green);
         assert_eq!(
             TaskState::RetryPending {
                 error: "err".to_string()

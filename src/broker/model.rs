@@ -4,7 +4,7 @@ use std::{
     },
 };
 
-use crate::{broker::channels::*, worker::{thread::WorkerHandle, thread::worker_loop}};
+use crate::{broker::channels::*, router::TaskResponse, worker::thread::{WorkerHandle, worker_loop}};
 use crate::broker::channels::TaskSnapshot;
 use crate::broker::error::BrokerError;
 use crate::broker::skill_book::SkillBook;
@@ -253,6 +253,14 @@ impl Broker {
         score
     }
 
+    pub fn task_result(&self, task_id: &Uuid) -> Result<TaskResponse, BrokerError> {
+        if let Some(task) = self.task_book.get(task_id) {
+            Ok( TaskResponse { status: task.state.clone(), result: task.result.clone()} )
+        } else {
+            Err(BrokerError::TaskError("the id provided does not match any task".to_string()))
+        }
+    }
+
     pub fn handle_command(&mut self, command: BrokerCommand) -> Result<bool, BrokerError> {
         match command {
             BrokerCommand::RegisterWorker {
@@ -270,6 +278,16 @@ impl Broker {
                 });
 
                 self.store_thread_handle(worker_id, handle);
+
+                Ok(false)
+            }
+            BrokerCommand::TaskResult {
+                task_id,
+                response_tx,
+            } => {
+                let result = self.task_result(&task_id);
+
+                response_tx.send(result).expect("could not communicate response");
 
                 Ok(false)
             }

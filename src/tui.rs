@@ -19,9 +19,18 @@ use crate::worker::thread::WorkState;
 
 const MAX_RECENT_TASKS: usize = 12;
 
-/// State of the TUI app (selection, search, scroll).
+/// Which panel currently receives keyboard navigation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    Workers,
+    Tasks,
+}
+
+/// State of the TUI app (selection, focus, search, scroll).
 struct App {
     selected_worker: Option<usize>,
+    selected_task: Option<usize>,
+    focus: Focus,
     search_input: String,
     search_mode: bool,
 }
@@ -30,6 +39,8 @@ impl App {
     fn new() -> Self {
         Self {
             selected_worker: None,
+            selected_task: None,
+            focus: Focus::Workers,
             search_input: String::new(),
             search_mode: false,
         }
@@ -74,6 +85,14 @@ impl App {
             .map(|i| snapshot.workers[i].id)
     }
 
+    fn selected_task_id(&self, snapshot: &BrokerSnapshot) -> Option<uuid::Uuid> {
+        let indices = self.filtered_task_indices(snapshot);
+        self.selected_task
+            .and_then(|idx| indices.get(idx))
+            .copied()
+            .map(|i| snapshot.tasks[i].id)
+    }
+
     fn next_worker(&mut self, snapshot: &BrokerSnapshot) {
         let indices = self.filtered_worker_indices(snapshot);
         if indices.is_empty() {
@@ -96,6 +115,37 @@ impl App {
             current - 1
         };
         self.selected_worker = Some(prev);
+    }
+
+    fn next_task(&mut self, snapshot: &BrokerSnapshot) {
+        let indices = self.filtered_task_indices(snapshot);
+        if indices.is_empty() {
+            return;
+        }
+        let current = self.selected_task.unwrap_or(0);
+        let next = (current + 1) % indices.len();
+        self.selected_task = Some(next);
+    }
+
+    fn prev_task(&mut self, snapshot: &BrokerSnapshot) {
+        let indices = self.filtered_task_indices(snapshot);
+        if indices.is_empty() {
+            return;
+        }
+        let current = self.selected_task.unwrap_or(0);
+        let prev = if current == 0 {
+            indices.len() - 1
+        } else {
+            current - 1
+        };
+        self.selected_task = Some(prev);
+    }
+
+    fn toggle_focus(&mut self) {
+        self.focus = match self.focus {
+            Focus::Workers => Focus::Tasks,
+            Focus::Tasks => Focus::Workers,
+        };
     }
 
     fn worker_status_style(status: &WorkState) -> Style {
@@ -176,6 +226,7 @@ impl App {
             Span::styled("q: quit   ", Style::default().fg(Color::DarkGray)),
             Span::styled("/: search  ", Style::default().fg(Color::DarkGray)),
             Span::styled("arrows: nav  ", Style::default().fg(Color::DarkGray)),
+            Span::styled("tab: focus  ", Style::default().fg(Color::DarkGray)),
             Span::styled("enter: details ", Style::default().fg(Color::DarkGray)),
         ]);
         let help_para = Paragraph::new(help);
@@ -190,6 +241,7 @@ impl App {
             Cell::from("STATUS").style(Style::default().fg(Color::DarkGray).bold()),
             Cell::from("CURRENT TASK").style(Style::default().fg(Color::DarkGray).bold()),
             Cell::from("TASKS").style(Style::default().fg(Color::DarkGray).bold()),
+            Cell::from("SKILLS").style(Style::default().fg(Color::DarkGray).bold()),
         ])
         .bottom_margin(0);
 
@@ -198,6 +250,7 @@ impl App {
             Constraint::Length(10),
             Constraint::Length(15),
             Constraint::Length(6),
+            Constraint::Fill(1),
         ];
 
         let rows: Vec<Row> = indices
@@ -250,7 +303,11 @@ impl App {
                 format!(" WORKERS ({}) ", indices.len()),
                 Style::default().fg(Color::Cyan).bold(),
             )))
-            .border_style(Style::default().fg(Color::DarkGray));
+            .border_style(if self.focus == Focus::Workers {
+                Style::default().fg(Color::Cyan)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            });
 
         let table = Table::new(rows, widths)
             .header(header)
@@ -336,10 +393,12 @@ impl App {
 
         let rows: Vec<Row> = limited
             .iter()
-            .map(|&task_idx| {
+            .enumerate()
+            .map(|(display_idx, &task_idx)| {
                 let task = &snapshot.tasks[task_idx];
                 let id = &task.id.to_string();
                 let short_id = &id[..8];
+                let is_selected = self.selected_task == Some(display_idx);
 
                 let worker_text = match task.worker_id {
                     Some(wid) => &wid.to_string()[..8],
@@ -356,12 +415,18 @@ impl App {
                     TaskStateLabel::Failed => ("FAILED", Color::Red),
                 };
 
+                let style = if is_selected {
+                    Style::default().bg(Color::DarkGray).fg(Color::White)
+                } else {
+                    Style::default()
+                };
+
                 Row::new(vec![
-                    Cell::from(short_id.to_string()).style(Style::default().fg(Color::Cyan)),
-                    Cell::from(task.skill_name.clone()).style(Style::default()),
+                    Cell::from(short_id.to_string()).style(style.fg(Color::Cyan)),
+                    Cell::from(task.skill_name.clone()).style(style),
                     Cell::from(status_text.to_string()).style(Style::default().fg(status_color)),
-                    Cell::from(worker_text.to_string()).style(Style::default()),
-                    Cell::from(time_str).style(Style::default().fg(Color::DarkGray)),
+                    Cell::from(worker_text.to_string()).style(style),
+                    Cell::from(time_str).style(style.fg(Color::DarkGray)),
                 ])
             })
             .collect();
@@ -372,14 +437,98 @@ impl App {
                 format!(" RECENT TASKS (last {}) ", MAX_RECENT_TASKS),
                 Style::default().fg(Color::Cyan).bold(),
             )))
-            .border_style(Style::default().fg(Color::DarkGray));
+            .border_style(if self.focus == Focus::Tasks {
+                Style::default().fg(Color::Cyan)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            });
 
         let table = Table::new(rows, widths)
             .header(header)
             .block(block)
+            .row_highlight_style(Style::default().bg(Color::DarkGray).fg(Color::White))
+            .highlight_symbol(">> ")
             .column_spacing(1);
 
-        f.render_widget(table, area);
+        let mut table_state = TableState::default();
+        if !limited.is_empty() {
+            let sel = self.selected_task.unwrap_or(0).min(limited.len() - 1);
+            table_state.select(Some(sel));
+        } else {
+            table_state.select(None);
+        }
+
+        f.render_stateful_widget(table, area, &mut table_state);
+    }
+
+    /// Displays the full details of the selected task in a dedicated block (full UUID, timestamps, etc.).
+    fn render_task_details(&self, f: &mut Frame, area: Rect, snapshot: &BrokerSnapshot) {
+        let Some(selected_id) = self.selected_task_id(snapshot) else {
+            return;
+        };
+        let task = match snapshot.tasks.iter().find(|t| t.id == selected_id) {
+            Some(t) => t,
+            None => return,
+        };
+
+        let worker_text = match task.worker_id {
+            Some(wid) => wid.to_string(),
+            None => "(none)".to_string(),
+        };
+
+        let created_str = format_time(task.created_at);
+        let updated_str = format_time(task.updated_at);
+
+        let (status_text, status_color) = match task.state {
+            TaskStateLabel::Queued => ("QUEUED", Color::DarkGray),
+            TaskStateLabel::Processing => ("PROCESSING", Color::Yellow),
+            TaskStateLabel::Completed => ("COMPLETED", Color::Green),
+            TaskStateLabel::RetryPending => ("RETRY", Color::Magenta),
+            TaskStateLabel::Failed => ("FAILED", Color::Red),
+        };
+
+        let lines: Vec<Line> = vec![
+            Line::from(Span::styled(
+                format!("Task {}", task.id),
+                Style::default().fg(Color::Magenta).bold(),
+            )),
+            Line::from(""),
+            Line::from(vec![
+                Span::styled("UUID:  ", Style::default().fg(Color::DarkGray).bold()),
+                Span::raw(task.id.to_string()),
+            ]),
+            Line::from(vec![
+                Span::styled("Skill: ", Style::default().fg(Color::DarkGray).bold()),
+                Span::raw(&task.skill_name),
+            ]),
+            Line::from(vec![
+                Span::styled("Status: ", Style::default().fg(Color::DarkGray).bold()),
+                Span::styled(status_text, Style::default().fg(status_color).bold()),
+            ]),
+            Line::from(vec![
+                Span::styled("Worker: ", Style::default().fg(Color::DarkGray).bold()),
+                Span::raw(worker_text),
+            ]),
+            Line::from(vec![
+                Span::styled("Created: ", Style::default().fg(Color::DarkGray).bold()),
+                Span::raw(created_str),
+            ]),
+            Line::from(vec![
+                Span::styled("Updated: ", Style::default().fg(Color::DarkGray).bold()),
+                Span::raw(updated_str),
+            ]),
+        ];
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(Line::from(Span::styled(
+                " Selected task details ",
+                Style::default().fg(Color::Magenta).bold(),
+            )))
+            .border_style(Style::default().fg(Color::Magenta));
+
+        let para = Paragraph::new(lines).block(block);
+        f.render_widget(para, area);
     }
 
     fn render_search_bar(&self, f: &mut Frame, area: Rect) {
@@ -415,16 +564,26 @@ impl App {
                 self.search_input.clear();
                 true
             }
+            KeyCode::Tab => {
+                self.toggle_focus();
+                true
+            }
             KeyCode::Down | KeyCode::Char('j') => {
-                self.next_worker(snapshot);
+                match self.focus {
+                    Focus::Workers => self.next_worker(snapshot),
+                    Focus::Tasks => self.next_task(snapshot),
+                }
                 true
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                self.prev_worker(snapshot);
+                match self.focus {
+                    Focus::Workers => self.prev_worker(snapshot),
+                    Focus::Tasks => self.prev_task(snapshot),
+                }
                 true
             }
             KeyCode::Enter => {
-                // The selected worker details are displayed below the workers table.
+                // The selected item details are displayed below the corresponding table.
                 true
             }
             _ => true,
@@ -533,7 +692,15 @@ impl App {
 
         self.render_workers(f, worker_chunks[0], snapshot);
         self.render_worker_details(f, worker_chunks[1], snapshot);
-        self.render_tasks(f, body_chunks[1], snapshot);
+
+        // Tasks panel: table (70%) + task details (30%)
+        let task_chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(70), Constraint::Percentage(30)])
+            .split(body_chunks[1]);
+
+        self.render_tasks(f, task_chunks[0], snapshot);
+        self.render_task_details(f, task_chunks[1], snapshot);
 
         self.render_search_bar(f, chunks[2]);
     }
@@ -743,6 +910,16 @@ mod tests {
     }
 
     #[test]
+    fn selected_task_id_returns_none_when_no_selection() {
+        let app = App::new();
+        let snapshot = BrokerSnapshot {
+            workers: vec![],
+            tasks: vec![],
+        };
+        assert!(app.selected_task_id(&snapshot).is_none());
+    }
+
+    #[test]
     fn next_worker_wraps_around() {
         let id1 = Uuid::new_v4();
         let id2 = Uuid::new_v4();
@@ -784,5 +961,79 @@ mod tests {
 
         app.prev_worker(&snapshot);
         assert_eq!(app.selected_worker, Some(0));
+    }
+
+    #[test]
+    fn next_task_wraps_around() {
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+
+        let snapshot = BrokerSnapshot {
+            workers: vec![],
+            tasks: vec![
+                make_task_snapshot(id1, "skill1", TaskStateLabel::Completed, UNIX_EPOCH),
+                make_task_snapshot(id2, "skill2", TaskStateLabel::Completed, UNIX_EPOCH),
+            ],
+        };
+
+        let mut app = App::new();
+        app.focus = Focus::Tasks;
+        app.selected_task = Some(0);
+        app.next_task(&snapshot);
+        assert_eq!(app.selected_task, Some(1));
+
+        app.next_task(&snapshot);
+        assert_eq!(app.selected_task, Some(0));
+    }
+
+    #[test]
+    fn prev_task_wraps_around() {
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+
+        let snapshot = BrokerSnapshot {
+            workers: vec![],
+            tasks: vec![
+                make_task_snapshot(id1, "skill1", TaskStateLabel::Completed, UNIX_EPOCH),
+                make_task_snapshot(id2, "skill2", TaskStateLabel::Completed, UNIX_EPOCH),
+            ],
+        };
+
+        let mut app = App::new();
+        app.focus = Focus::Tasks;
+        app.selected_task = Some(0);
+        app.prev_task(&snapshot);
+        assert_eq!(app.selected_task, Some(1));
+
+        app.prev_task(&snapshot);
+        assert_eq!(app.selected_task, Some(0));
+    }
+
+    #[test]
+    fn toggle_focus_switches_between_workers_and_tasks() {
+        let mut app = App::new();
+        assert_eq!(app.focus, Focus::Workers);
+        app.toggle_focus();
+        assert_eq!(app.focus, Focus::Tasks);
+        app.toggle_focus();
+        assert_eq!(app.focus, Focus::Workers);
+    }
+
+    #[test]
+    fn selected_task_id_returns_selected_task_uuid() {
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+
+        let snapshot = BrokerSnapshot {
+            workers: vec![],
+            tasks: vec![
+                make_task_snapshot(id1, "skill1", TaskStateLabel::Completed, UNIX_EPOCH),
+                make_task_snapshot(id2, "skill2", TaskStateLabel::Completed, UNIX_EPOCH),
+            ],
+        };
+
+        let mut app = App::new();
+        app.selected_task = Some(1);
+        assert_eq!(app.selected_task_id(&snapshot), Some(id2));
     }
 }

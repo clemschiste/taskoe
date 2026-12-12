@@ -1,17 +1,19 @@
 use std::path::PathBuf;
 
 use axum::Json;
-use axum::extract::State;
-use axum::routing::post;
+use axum::extract::{Path, State};
+use axum::routing::{get, post};
 use axum::{Router, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::Sender;
 use serde_json::Value;
 use tokio::sync::oneshot;
+use uuid::Uuid;
 
 use crate::broker::channels::BrokerCommand;
 use crate::broker::error::BrokerError;
+use crate::broker::task_book::{TaskState};
 use crate::worker::skills::Skill;
 
 pub async fn router(
@@ -20,16 +22,17 @@ pub async fn router(
     commands_pipe: Sender<BrokerCommand>
 ) -> anyhow::Result<()> {
 
-    let pipe = Pipe {
+    let broker_pipe = Pipe {
         task_pipe,
         commands_pipe
     };
 
     let router = Router::new()
         .route("/task", post(task_request))
+        .route("/task/{task_id}", get(task_result))
         .route("/shutdown", post(shutdown_request))
         .route("/worker", post(new_worker_request))
-        .with_state(pipe);
+        .with_state(broker_pipe);
 
     let listener = TcpListener::bind(address).await?;
     // println!("Server available at: {address}");
@@ -92,6 +95,35 @@ async fn new_worker_request(
     pipe.commands_pipe.send(command).await.map_err(|e| { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) })?;
 
     Ok(())
+}
+
+async fn task_result(
+    State(pipe): State<Pipe>,
+    Path(task_id): Path<Uuid>
+) -> Result<Json<TaskResponse>, (StatusCode, String)> {
+
+    // reponse channel (we handle response_tx to broker)
+    let (response_tx, response_rx) = oneshot::channel::<Result<TaskResponse, BrokerError>>();
+
+    let command = BrokerCommand::TaskResult { task_id, response_tx };
+
+    pipe.commands_pipe.send(command).await.map_err(|e| { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) })?;
+
+    // mapping to http à faire côté broker
+    if let Ok(response) = response_rx.await {
+        match response {
+            Ok(result) => Ok(Json(result)),
+            Err(e) => Err((StatusCode::UNAUTHORIZED, format!("{:?}", e))),
+        }
+    } else {
+        Err((StatusCode::INTERNAL_SERVER_ERROR, "could not receive response".to_string()))
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct TaskResponse {
+    pub status: TaskState,
+    pub result: Option<Value>,
 }
 
 

@@ -2,6 +2,7 @@
 pub enum BrokerError {
     SkillError(String),
     WorkerError(String),
+    TaskError(String),
 }
 
 impl std::fmt::Display for BrokerError {
@@ -9,6 +10,7 @@ impl std::fmt::Display for BrokerError {
         match self {
             BrokerError::SkillError(e) => write!(f, "Broker error (skills): {e}"),
             BrokerError::WorkerError(e) => write!(f, "Broker error (worker): {e}"),
+            BrokerError::TaskError(e) => write!(f, "Broker error (task): {e}"),
         }
     }
 }
