@@ -280,3 +280,330 @@ impl Broker {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::task::Task as TaskModel;
+    use crate::worker::skills::Skill;
+    use crate::worker::thread::WorkState;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::{Arc, atomic::AtomicBool};
+    use tokio::sync::{mpsc, watch};
+    use uuid::Uuid;
+
+    fn create_test_broker() -> Broker {
+        let (_command_tx, command_rx) = mpsc::channel(100);
+        let (snapshot_tx, _snapshot_rx) = watch::channel(BrokerSnapshot {
+            workers: vec![],
+            tasks: vec![],
+        });
+        let (request_tx, request_rx) = mpsc::channel(100);
+        let (event_tx, event_rx) = mpsc::channel(100);
+
+        Broker {
+            command_rx,
+            snapshot_tx,
+            request_channel: Channel::from_tuple((request_tx, request_rx)),
+            event_channel: Channel::from_tuple((event_tx, event_rx)),
+            task_book: TaskBook::default(),
+            skill_book: SkillBook::default(),
+            workers: Vec::new(),
+            worker_handles: HashMap::new(),
+            exit: false,
+            shutdown_flag: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn add_test_worker(broker: &mut Broker, skills: Vec<Skill>, status: WorkState) -> Uuid {
+        let id = Uuid::new_v4();
+        let (tx, _rx) = mpsc::channel::<TaskModel>(100);
+
+        let worker = Worker {
+            id,
+            task_tx: tx,
+            status,
+            executable: PathBuf::from("/fake/path"),
+            skills: skills.clone(),
+            current_task: None,
+            completed_task: 0,
+        };
+
+        for skill in &skills {
+            broker.insert_into_skill_book(id, skill.clone());
+        }
+
+        broker.workers.push(worker);
+        id
+    }
+
+    #[test]
+    fn broker_register_worker_adds_to_workers_list() {
+        let mut broker = create_test_broker();
+        let skills = vec![Skill::new("analyze_text".to_string()).unwrap()];
+
+        let handle = broker.register_worker(skills, PathBuf::from("/fake/path"));
+
+        assert_eq!(broker.workers.len(), 1);
+        assert_eq!(broker.workers[0].id, handle.worker.id);
+        assert_eq!(broker.workers[0].status, WorkState::Idle);
+        assert_eq!(broker.workers[0].completed_task, 0);
+    }
+
+    #[test]
+    fn broker_register_worker_inserts_skills_into_skill_book() {
+        let mut broker = create_test_broker();
+        let skills = vec![
+            Skill::new("analyze_text".to_string()).unwrap(),
+            Skill::new("process_image".to_string()).unwrap(),
+        ];
+
+        broker.register_worker(skills, PathBuf::from("/fake/path"));
+
+        assert!(broker.skill_book.table.len() >= 2);
+        let analyze_key = Skill::new("analyze_text".to_string()).unwrap();
+        assert!(broker.skill_book.table.contains_key(&analyze_key));
+    }
+
+    #[test]
+    fn broker_update_worker_status_sets_processing_and_task() {
+        let mut broker = create_test_broker();
+        let worker_id = add_test_worker(
+            &mut broker,
+            vec![Skill::new("analyze_text".to_string()).unwrap()],
+            WorkState::Idle,
+        );
+        let task_id = Uuid::new_v4();
+
+        let result = broker.update_worker_status(worker_id, WorkState::Processing, Some(task_id));
+
+        assert!(result.is_ok());
+        let worker = broker.workers.iter().find(|w| w.id == worker_id).unwrap();
+        assert_eq!(worker.status, WorkState::Processing);
+        assert_eq!(worker.current_task, Some(task_id));
+    }
+
+    #[test]
+    fn broker_update_worker_status_idle_increments_completed_task() {
+        let mut broker = create_test_broker();
+        let worker_id = add_test_worker(
+            &mut broker,
+            vec![Skill::new("analyze_text".to_string()).unwrap()],
+            WorkState::Processing,
+        );
+
+        let result = broker.update_worker_status(worker_id, WorkState::Idle, None);
+
+        assert!(result.is_ok());
+        let worker = broker.workers.iter().find(|w| w.id == worker_id).unwrap();
+        assert_eq!(worker.status, WorkState::Idle);
+        assert_eq!(worker.completed_task, 1);
+        assert_eq!(worker.current_task, None);
+    }
+
+    #[test]
+    fn broker_update_worker_status_nonexistent_worker_returns_error() {
+        let mut broker = create_test_broker();
+        let nonexistent_id = Uuid::new_v4();
+
+        let result = broker.update_worker_status(nonexistent_id, WorkState::Idle, None);
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn broker_get_worker_snapshot_returns_all_workers() {
+        let mut broker = create_test_broker();
+        let id1 = add_test_worker(
+            &mut broker,
+            vec![Skill::new("analyze_text".to_string()).unwrap()],
+            WorkState::Idle,
+        );
+        let id2 = add_test_worker(
+            &mut broker,
+            vec![Skill::new("process_image".to_string()).unwrap()],
+            WorkState::Processing,
+        );
+
+        let snapshots = broker.get_worker_snapshot();
+
+        assert_eq!(snapshots.len(), 2);
+        let ids: Vec<Uuid> = snapshots.iter().map(|s| s.id).collect();
+        assert!(ids.contains(&id1));
+        assert!(ids.contains(&id2));
+    }
+
+    #[test]
+    fn broker_get_task_snapshot_empty_when_no_tasks() {
+        let broker = create_test_broker();
+
+        let snapshots = broker.get_task_snapshot();
+
+        assert!(snapshots.is_empty());
+    }
+
+    #[test]
+    fn broker_try_find_skill_returns_skill_when_it_exists() {
+        let mut broker = create_test_broker();
+        let skill = Skill::new("analyze_text".to_string()).unwrap();
+        broker.skill_book.table.insert(skill.clone(), vec![]);
+
+        let result = broker.try_find_skill(&skill);
+
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap().name, "analyze_text");
+    }
+
+    #[test]
+    fn broker_try_find_skill_returns_error_when_skill_does_not_exist() {
+        let broker = create_test_broker();
+        let skill = Skill::new("nonexistent".to_string()).unwrap();
+
+        let result = broker.try_find_skill(&skill);
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn broker_dispatch_returns_worker_with_matching_skill() {
+        let mut broker = create_test_broker();
+        let worker_id = add_test_worker(
+            &mut broker,
+            vec![Skill::new("analyze_text".to_string()).unwrap()],
+            WorkState::Idle,
+        );
+
+        let task = TaskModel::new_empty_params(Skill::new("analyze_text".to_string()).unwrap());
+
+        let result = broker.dispatch(&task);
+
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap().id, worker_id);
+    }
+
+    #[test]
+    fn broker_dispatch_returns_error_when_no_worker_has_skill() {
+        let mut broker = create_test_broker();
+        add_test_worker(
+            &mut broker,
+            vec![Skill::new("analyze_text".to_string()).unwrap()],
+            WorkState::Idle,
+        );
+
+        let task = TaskModel::new_empty_params(Skill::new("nonexistent".to_string()).unwrap());
+
+        let result = broker.dispatch(&task);
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn broker_dispatch_excludes_offline_workers() {
+        let mut broker = create_test_broker();
+        add_test_worker(
+            &mut broker,
+            vec![Skill::new("analyze_text".to_string()).unwrap()],
+            WorkState::Offline,
+        );
+
+        let task = TaskModel::new_empty_params(Skill::new("analyze_text".to_string()).unwrap());
+
+        let result = broker.dispatch(&task);
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn broker_dispatch_prefers_idle_worker_over_processing() {
+        let mut broker = create_test_broker();
+        let idle_id = add_test_worker(
+            &mut broker,
+            vec![Skill::new("analyze_text".to_string()).unwrap()],
+            WorkState::Idle,
+        );
+        let _processing_id = add_test_worker(
+            &mut broker,
+            vec![Skill::new("analyze_text".to_string()).unwrap()],
+            WorkState::Processing,
+        );
+
+        let task = TaskModel::new_empty_params(Skill::new("analyze_text".to_string()).unwrap());
+
+        let result = broker.dispatch(&task);
+
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap().id, idle_id);
+    }
+
+    #[tokio::test]
+    async fn broker_store_thread_handle_inserts_into_map() {
+        let mut broker = create_test_broker();
+        let worker_id = Uuid::new_v4();
+        let handle = tokio::spawn(async {});
+
+        broker.store_thread_handle(worker_id, handle);
+
+        assert!(broker.worker_handles.contains_key(&worker_id));
+    }
+
+    #[tokio::test]
+    async fn broker_remove_worker_removes_from_workers_and_handles() {
+        let mut broker = create_test_broker();
+        let worker_id = add_test_worker(
+            &mut broker,
+            vec![Skill::new("analyze_text".to_string()).unwrap()],
+            WorkState::Idle,
+        );
+        broker.store_thread_handle(worker_id, tokio::spawn(async {}));
+
+        let result = broker.remove_worker(worker_id);
+
+        assert!(result.is_ok());
+        assert!(broker.workers.iter().all(|w| w.id != worker_id));
+        assert!(!broker.worker_handles.contains_key(&worker_id));
+    }
+
+    #[test]
+    fn broker_remove_worker_nonexistent_returns_error() {
+        let mut broker = create_test_broker();
+
+        let result = broker.remove_worker(Uuid::new_v4());
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn broker_calculate_score_is_higher_for_idle_worker() {
+        let mut broker = create_test_broker();
+        let _idle_worker = add_test_worker(
+            &mut broker,
+            vec![Skill::new("analyze_text".to_string()).unwrap()],
+            WorkState::Idle,
+        );
+        let processing_worker = add_test_worker(
+            &mut broker,
+            vec![Skill::new("analyze_text".to_string()).unwrap()],
+            WorkState::Processing,
+        );
+
+        // Set current_task on the processing worker to make it non-idle
+        broker.workers.iter_mut().find(|w| w.id == processing_worker).unwrap().current_task = Some(Uuid::new_v4());
+
+        let idle_score = broker.calculate_score(&broker.workers[0]);
+        let processing_score = broker.calculate_score(&broker.workers[1]);
+
+        assert!(idle_score > processing_score);
+    }
+
+    #[test]
+    fn broker_handle_command_shutdown_sets_flag_and_returns_true() {
+        let mut broker = create_test_broker();
+
+        let result = broker.handle_command(BrokerCommand::Shutdown);
+
+        assert!(result.is_ok());
+        assert!(result.unwrap());
+        assert!(broker.shutdown_flag.load(Ordering::Acquire));
+    }
+}

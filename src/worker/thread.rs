@@ -37,7 +37,7 @@ pub async fn worker_loop(mut handle: WorkerHandle) {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WorkState {
     Idle,
     Processing,

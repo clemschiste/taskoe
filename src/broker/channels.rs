@@ -71,3 +71,95 @@ pub struct TaskSnapshot {
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::task_book::TaskStateLabel;
+    use crate::worker::thread::WorkState;
+    use std::time::SystemTime;
+    use uuid::Uuid;
+
+    #[test]
+    fn broker_snapshot_can_hold_workers_and_tasks() {
+        let worker_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+
+        let snapshot = BrokerSnapshot {
+            workers: vec![WorkerSnapshot {
+                id: worker_id,
+                status: WorkState::Idle,
+                current_task: None,
+                completed_task: 0,
+                skills: vec![],
+            }],
+            tasks: vec![TaskSnapshot {
+                id: task_id,
+                skill_name: "analyze_text".to_string(),
+                state: TaskStateLabel::Completed,
+                worker_id: Some(worker_id),
+                created_at: SystemTime::now(),
+                updated_at: SystemTime::now(),
+            }],
+        };
+
+        assert_eq!(snapshot.workers.len(), 1);
+        assert_eq!(snapshot.workers[0].id, worker_id);
+        assert_eq!(snapshot.tasks.len(), 1);
+        assert_eq!(snapshot.tasks[0].id, task_id);
+    }
+
+    #[test]
+    fn broker_snapshot_can_be_empty() {
+        let snapshot = BrokerSnapshot {
+            workers: vec![],
+            tasks: vec![],
+        };
+
+        assert!(snapshot.workers.is_empty());
+        assert!(snapshot.tasks.is_empty());
+    }
+
+    #[test]
+    fn worker_snapshot_has_all_fields() {
+        let id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+
+        let snapshot = WorkerSnapshot {
+            id,
+            status: WorkState::Processing,
+            current_task: Some(task_id),
+            completed_task: 5,
+            skills: vec![],
+        };
+
+        assert_eq!(snapshot.id, id);
+        assert_eq!(snapshot.status, WorkState::Processing);
+        assert_eq!(snapshot.current_task, Some(task_id));
+        assert_eq!(snapshot.completed_task, 5);
+        assert!(snapshot.skills.is_empty());
+    }
+
+    #[test]
+    fn task_snapshot_has_all_fields() {
+        let id = Uuid::new_v4();
+        let worker_id = Uuid::new_v4();
+        let now = SystemTime::now();
+
+        let snapshot = TaskSnapshot {
+            id,
+            skill_name: "process_image".to_string(),
+            state: TaskStateLabel::Processing,
+            worker_id: Some(worker_id),
+            created_at: now,
+            updated_at: now,
+        };
+
+        assert_eq!(snapshot.id, id);
+        assert_eq!(snapshot.skill_name, "process_image");
+        assert_eq!(snapshot.state, TaskStateLabel::Processing);
+        assert_eq!(snapshot.worker_id, Some(worker_id));
+        assert_eq!(snapshot.created_at, now);
+        assert_eq!(snapshot.updated_at, now);
+    }
+}

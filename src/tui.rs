@@ -136,23 +136,23 @@ impl App {
 
         let counters = Line::from(vec![
             Span::styled(
-                format!(" workers:{} ", snapshot.workers.len()),
+                format!(" workers: {} ", snapshot.workers.len()),
                 Style::default().fg(Color::White),
             ),
             Span::styled(
-                format!(" queued:{} ", queued),
+                format!(" queued: {} ", queued),
                 Style::default().fg(Color::DarkGray),
             ),
             Span::styled(
-                format!(" processing:{} ", processing),
+                format!(" processing: {} ", processing),
                 Style::default().fg(Color::Yellow),
             ),
             Span::styled(
-                format!(" completed:{} ", completed),
+                format!(" completed: {} ", completed),
                 Style::default().fg(Color::Green),
             ),
             Span::styled(
-                format!(" failed:{} ", failed),
+                format!(" failed: {} ", failed),
                 Style::default().fg(Color::Red),
             ),
         ]);
@@ -173,10 +173,10 @@ impl App {
         f.render_widget(counters_para, inner[0]);
 
         let help = Line::from(vec![
-            Span::styled("q:quit  ", Style::default().fg(Color::DarkGray)),
-            Span::styled("/:search ", Style::default().fg(Color::Yellow)),
-            Span::styled("arrows:nav  ", Style::default().fg(Color::DarkGray)),
-            Span::styled("enter:details ", Style::default().fg(Color::DarkGray)),
+            Span::styled("q: quit   ", Style::default().fg(Color::DarkGray)),
+            Span::styled("/: search  ", Style::default().fg(Color::DarkGray)),
+            Span::styled("arrows: nav  ", Style::default().fg(Color::DarkGray)),
+            Span::styled("enter: details ", Style::default().fg(Color::DarkGray)),
         ]);
         let help_para = Paragraph::new(help);
         f.render_widget(help_para, inner[1]);
@@ -239,6 +239,7 @@ impl App {
                     Cell::from(status_text.to_string()).style(status_style),
                     Cell::from(task_text.to_string()).style(style.fg(Color::Green)),
                     Cell::from(worker.completed_task.to_string()).style(style),
+                    Cell::from(skills_text).style(style),
                 ])
             })
             .collect();
@@ -550,5 +551,238 @@ fn format_time(t: SystemTime) -> String {
             format!("{:02}:{:02}:{:02}", h, m, s)
         }
         Err(_) => "--:--:--".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::channels::{BrokerSnapshot, TaskSnapshot, WorkerSnapshot};
+    use crate::broker::task_book::TaskStateLabel;
+    use crate::worker::thread::WorkState;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use uuid::Uuid;
+
+    fn make_worker_snapshot(id: Uuid, status: WorkState) -> WorkerSnapshot {
+        WorkerSnapshot {
+            id,
+            status,
+            current_task: None,
+            completed_task: 0,
+            skills: vec![],
+        }
+    }
+
+    fn make_task_snapshot(
+        id: Uuid,
+        skill_name: &str,
+        state: TaskStateLabel,
+        updated_at: SystemTime,
+    ) -> TaskSnapshot {
+        TaskSnapshot {
+            id,
+            skill_name: skill_name.to_string(),
+            state,
+            worker_id: None,
+            created_at: updated_at,
+            updated_at,
+        }
+    }
+
+    #[test]
+    fn format_time_midnight() {
+        let t = UNIX_EPOCH;
+        assert_eq!(format_time(t), "00:00:00");
+    }
+
+    #[test]
+    fn format_time_noon() {
+        let t = UNIX_EPOCH + std::time::Duration::from_secs(12 * 3600);
+        assert_eq!(format_time(t), "12:00:00");
+    }
+
+    #[test]
+    fn format_time_arbitrary() {
+        let t = UNIX_EPOCH + std::time::Duration::from_secs(14 * 3600 + 32 * 60 + 10);
+        assert_eq!(format_time(t), "14:32:10");
+    }
+
+    #[test]
+    fn format_time_wraps_after_24h() {
+        let t = UNIX_EPOCH + std::time::Duration::from_secs(25 * 3600);
+        assert_eq!(format_time(t), "01:00:00");
+    }
+
+    #[test]
+    fn matches_search_empty_input_returns_true() {
+        let app = App::new();
+        assert!(app.matches_search("some-worker-id"));
+    }
+
+    #[test]
+    fn matches_search_when_not_in_search_mode_returns_true() {
+        let mut app = App::new();
+        app.search_input = "abc".to_string();
+        // search_mode is false by default
+        assert!(app.matches_search("xyz"));
+    }
+
+    #[test]
+    fn matches_search_prefix_matches_short_id() {
+        let mut app = App::new();
+        app.search_mode = true;
+        app.search_input = "abc123".to_string();
+
+        let id = "abc123def4567890";
+        assert!(app.matches_search(id));
+    }
+
+    #[test]
+    fn matches_search_full_id_matches_prefix() {
+        let mut app = App::new();
+        app.search_mode = true;
+        app.search_input = "abc123def4567890".to_string();
+
+        let id = "abc123def4567890";
+        assert!(app.matches_search(id));
+    }
+
+    #[test]
+    fn matches_search_no_match_returns_false() {
+        let mut app = App::new();
+        app.search_mode = true;
+        app.search_input = "zzz".to_string();
+
+        let id = "abc123def4567890";
+        assert!(!app.matches_search(id));
+    }
+
+    #[test]
+    fn filtered_worker_indices_returns_only_matching_workers() {
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+        let id3 = Uuid::new_v4();
+
+        let snapshot = BrokerSnapshot {
+            workers: vec![
+                make_worker_snapshot(id1, WorkState::Idle),
+                make_worker_snapshot(id2, WorkState::Processing),
+                make_worker_snapshot(id3, WorkState::Offline),
+            ],
+            tasks: vec![],
+        };
+
+        let mut app = App::new();
+        app.search_mode = true;
+        app.search_input = id1.to_string()[..8].to_string();
+
+        let indices = app.filtered_worker_indices(&snapshot);
+        assert_eq!(indices.len(), 1);
+        assert_eq!(indices[0], 0);
+    }
+
+    #[test]
+    fn filtered_task_indices_sorted_by_updated_at_desc() {
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+        let id3 = Uuid::new_v4();
+
+        let t1 = UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let t2 = UNIX_EPOCH + std::time::Duration::from_secs(200);
+        let t3 = UNIX_EPOCH + std::time::Duration::from_secs(300);
+
+        let snapshot = BrokerSnapshot {
+            workers: vec![],
+            tasks: vec![
+                make_task_snapshot(id1, "skill1", TaskStateLabel::Completed, t1),
+                make_task_snapshot(id2, "skill2", TaskStateLabel::Completed, t2),
+                make_task_snapshot(id3, "skill3", TaskStateLabel::Completed, t3),
+            ],
+        };
+
+        let app = App::new();
+        let indices = app.filtered_task_indices(&snapshot);
+
+        assert_eq!(indices.len(), 3);
+        // Most recent first: t3 (idx 2), t2 (idx 1), t1 (idx 0)
+        assert_eq!(indices[0], 2);
+        assert_eq!(indices[1], 1);
+        assert_eq!(indices[2], 0);
+    }
+
+    #[test]
+    fn filtered_task_indices_respects_search_filter() {
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+
+        let snapshot = BrokerSnapshot {
+            workers: vec![],
+            tasks: vec![
+                make_task_snapshot(id1, "skill1", TaskStateLabel::Completed, UNIX_EPOCH),
+                make_task_snapshot(id2, "skill2", TaskStateLabel::Completed, UNIX_EPOCH),
+            ],
+        };
+
+        let mut app = App::new();
+        app.search_mode = true;
+        app.search_input = id1.to_string()[..8].to_string();
+
+        let indices = app.filtered_task_indices(&snapshot);
+        assert_eq!(indices.len(), 1);
+        assert_eq!(indices[0], 0);
+    }
+
+    #[test]
+    fn selected_worker_id_returns_none_when_no_selection() {
+        let app = App::new();
+        let snapshot = BrokerSnapshot {
+            workers: vec![],
+            tasks: vec![],
+        };
+        assert!(app.selected_worker_id(&snapshot).is_none());
+    }
+
+    #[test]
+    fn next_worker_wraps_around() {
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+
+        let snapshot = BrokerSnapshot {
+            workers: vec![
+                make_worker_snapshot(id1, WorkState::Idle),
+                make_worker_snapshot(id2, WorkState::Idle),
+            ],
+            tasks: vec![],
+        };
+
+        let mut app = App::new();
+        app.selected_worker = Some(0);
+        app.next_worker(&snapshot);
+        assert_eq!(app.selected_worker, Some(1));
+
+        app.next_worker(&snapshot);
+        assert_eq!(app.selected_worker, Some(0));
+    }
+
+    #[test]
+    fn prev_worker_wraps_around() {
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+
+        let snapshot = BrokerSnapshot {
+            workers: vec![
+                make_worker_snapshot(id1, WorkState::Idle),
+                make_worker_snapshot(id2, WorkState::Idle),
+            ],
+            tasks: vec![],
+        };
+
+        let mut app = App::new();
+        app.selected_worker = Some(0);
+        app.prev_worker(&snapshot);
+        assert_eq!(app.selected_worker, Some(1));
+
+        app.prev_worker(&snapshot);
+        assert_eq!(app.selected_worker, Some(0));
     }
 }
