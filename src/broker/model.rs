@@ -5,9 +5,10 @@ use std::{
 };
 
 use crate::{broker::channels::*, worker::{thread::WorkerHandle, thread::worker_loop}};
+use crate::broker::channels::TaskSnapshot;
 use crate::broker::error::BrokerError;
 use crate::broker::skill_book::SkillBook;
-use crate::broker::task_book::TaskBook;
+use crate::broker::task_book::{TaskBook, TaskState};
 use tokio::{sync::{
     mpsc::{self, Receiver},
     watch,
@@ -114,7 +115,26 @@ impl Broker {
     pub fn publish_snapshot(&self) {
         self.snapshot_tx.send_replace(BrokerSnapshot {
             workers: self.get_worker_snapshot(),
+            tasks: self.get_task_snapshot(),
         });
+    }
+
+    pub fn get_task_snapshot(&self) -> Vec<TaskSnapshot> {
+        self.task_book
+            .table
+            .iter()
+            .map(|(id, entry)| TaskSnapshot {
+                id: *id,
+                skill_name: entry.skill_name.clone(),
+                state: entry.state.label(),
+                worker_id: match &entry.state {
+                    TaskState::Processing { worker_id } => Some(*worker_id),
+                    _ => None,
+                },
+                created_at: entry.created_at,
+                updated_at: entry.updated_at,
+            })
+            .collect()
     }
 
     pub fn get_worker_snapshot(&self) -> Vec<WorkerSnapshot> {
@@ -125,6 +145,7 @@ impl Broker {
                 status: worker.status,
                 current_task: worker.current_task,
                 completed_task: worker.completed_task,
+                skills: worker.skills.clone(),
             })
             .collect()
     }

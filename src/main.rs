@@ -32,6 +32,7 @@ async fn main() -> anyhow::Result<()> {
     let shutdown_flag = Arc::new(AtomicBool::new(false));
     let initial_snapshot = BrokerSnapshot {
         workers: Vec::new(),
+        tasks: Vec::new(),
     };
     let (snapshot_tx, snapshot_rx) = watch::channel(initial_snapshot);
 

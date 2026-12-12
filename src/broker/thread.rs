@@ -21,6 +21,8 @@ pub async fn broker_loop(mut broker: Broker) {
                 // Try convert task to the broker if it does not -> Send error response
                 if let Ok(task) = broker.try_convert_to_task(&task_request) {
 
+                    // Register the task as QUEUED in the task book before dispatching
+                    broker.task_book.insert(task.id, TaskState::Queued, task.expected_skill.name.clone());
 
                     // Try to dispatch the task to workers. If no worker can execute -> Send error response
                     // If a worker is found -> Send Ok response
@@ -28,8 +30,10 @@ pub async fn broker_loop(mut broker: Broker) {
                         let worker_id = worker.id;
                         let task_tx = worker.task_tx.clone();
 
+                        let task_id = task.id;
                         if let Err(e) = task_tx.send(task).await {
                             eprintln!("Failed sending task to worker #{}: {e}", worker_id);
+                            let _ = broker.task_book.update_state(&task_id, TaskState::Failed { error: format!("worker disconnected: {e}") });
                             if let Err(e) = broker.remove_worker(worker_id) {
                                 eprintln!("Failed to delete dead worker #{}: {e}", worker_id)
                             };
@@ -38,9 +42,11 @@ pub async fn broker_loop(mut broker: Broker) {
                                 .expect("cannot communicate response");
                         }
                     } else {
+                        let error = format!("no worker available for the skill '{}', task cannot be accepted.", task_request.skill.name);
+                        let _ = broker.task_book.update_state(&task.id, TaskState::Failed { error: error.clone() });
                         task_request.response_tx.send(
                             Err(BrokerError::WorkerError(
-                                format!("no worker available for the skill '{}', task cannot be accepted.", task_request.skill.name)
+                                error
                             ))
                         ).expect("cannot communicate response"); // might panic here
                     }
@@ -54,7 +60,7 @@ pub async fn broker_loop(mut broker: Broker) {
                 }
             },
 
-            // Événement de statut provenant d'un worker
+            // Worker status event
             // Update taskbook and worker state
             Some(event) = broker.event_channel.rx.recv() => {
                 if let Err(e) = state_update(event, &mut broker) {
@@ -73,17 +79,16 @@ pub fn state_update(event: WorkerEvent, broker: &mut Broker) -> anyhow::Result<(
     match event {
         WorkerEvent::TaskStarted { task_id, worker_id } => {
             broker.update_worker_status(worker_id, WorkState::Processing, Some(task_id))?;
-            broker.task_book.insert(task_id, TaskState::Processing { worker_id });
-            
+            let _ = broker.task_book.update_state(&task_id, TaskState::Processing { worker_id });
         },
         WorkerEvent::TaskCompleted { task_id, worker_id } => {
             broker.update_worker_status(worker_id, WorkState::Idle, None)?;
-            broker.task_book.insert(task_id, TaskState::Completed);
+            let _ = broker.task_book.update_state(&task_id, TaskState::Completed);
         },
 
         WorkerEvent::TaskFailed { task_id, worker_id, error, } => {
             broker.update_worker_status(worker_id, WorkState::Idle, None)?;
-            broker.task_book.insert(task_id, TaskState::RetryPending { error });
+            let _ = broker.task_book.update_state(&task_id, TaskState::Failed { error });
         }
     }
     Ok(())

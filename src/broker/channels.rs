@@ -1,6 +1,7 @@
 use std::{
     path::PathBuf,
     sync::{atomic::AtomicBool, Arc},
+    time::SystemTime,
 };
 
 use tokio::sync::{
@@ -9,7 +10,8 @@ use tokio::sync::{
 };
 use uuid::Uuid;
 
-use crate::worker::thread::WorkState;
+use crate::broker::task_book::TaskStateLabel;
+use crate::worker::{skills::Skill, thread::WorkState};
 
 #[derive(Debug)]
 pub struct Channel<T> {
@@ -48,6 +50,7 @@ pub enum BrokerCommand {
 #[derive(Clone, Debug)]
 pub struct BrokerSnapshot {
     pub workers: Vec<WorkerSnapshot>,
+    pub tasks: Vec<TaskSnapshot>,
 }
 
 #[derive(Clone, Debug)]
@@ -56,4 +59,15 @@ pub struct WorkerSnapshot {
     pub status: WorkState,
     pub current_task: Option<Uuid>,
     pub completed_task: usize,
+    pub skills: Vec<Skill>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TaskSnapshot {
+    pub id: Uuid,
+    pub skill_name: String,
+    pub state: TaskStateLabel,
+    pub worker_id: Option<Uuid>,
+    pub created_at: SystemTime,
+    pub updated_at: SystemTime,
 }

@@ -1,117 +1,554 @@
 use std::io;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEventKind};
+use crossterm::execute;
 
 use ratatui::{
-    buffer::Buffer,
-    layout::Rect,
-    style::Stylize,
-    text::Line,
-    widgets::{Paragraph, Widget},
-    DefaultTerminal,
+    layout::{Constraint, Direction, Layout, Rect},
+    style::{Color, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState},
+    Frame, Terminal,
 };
 
-use crate::broker::channels::{BrokerCommand, BrokerHandle, BrokerSnapshot};
+use crate::broker::channels::{BrokerHandle, BrokerSnapshot, TaskSnapshot};
+use crate::broker::task_book::TaskStateLabel;
 use crate::worker::thread::WorkState;
 
-impl BrokerHandle {
-    pub fn run(self, terminal: &mut DefaultTerminal) -> io::Result<()> {
-        let mut running = true;
+const MAX_RECENT_TASKS: usize = 12;
 
-        while running {
-            // Le broker a demandé l'arrêt (via HTTP /shutdown ou autre) : on quitte le TUI.
-            if self.shutdown_flag.load(Ordering::Acquire) {
-                break;
-            }
+/// State of the TUI app (selection, search, scroll).
+struct App {
+    selected_worker: Option<usize>,
+    search_input: String,
+    search_mode: bool,
+}
 
-            // Récupère une copie du dernier état publié par le broker.
-            let snapshot = self.snapshot_rx.borrow().clone();
-
-            // Dessine la TUI à partir du snapshot.
-            terminal.draw(|frame| {
-                frame.render_widget(&snapshot, frame.area());
-            })?;
-
-            // Gestion des événements clavier.
-            if event::poll(Duration::from_millis(100))?
-            && let Event::Key(key_event) = event::read()?
-            && key_event.kind == KeyEventKind::Press {
-
-                running = self.handle_key_event(key_event);
-            }
-                
-            
+impl App {
+    fn new() -> Self {
+        Self {
+            selected_worker: None,
+            search_input: String::new(),
+            search_mode: false,
         }
-
-        Ok(())
     }
 
-    fn handle_key_event(&self, key_event: KeyEvent) -> bool {
-        match key_event.code {
-            KeyCode::Char('q') => {
-                // Demande au broker de s'arrêter.
-                let _ = self.command_tx.try_send(BrokerCommand::Shutdown);
+    /// Indices of workers matching the search filter (matched by short id prefix).
+    fn filtered_worker_indices(&self, snapshot: &BrokerSnapshot) -> Vec<usize> {
+        snapshot
+            .workers
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| self.matches_search(&w.id.to_string()))
+            .map(|(i, _)| i)
+            .collect()
+    }
 
-                false
+    /// Indices of recent tasks (sorted by updated_at desc) matching the filter.
+    fn filtered_task_indices(&self, snapshot: &BrokerSnapshot) -> Vec<usize> {
+        let mut tasks: Vec<(usize, &TaskSnapshot)> = snapshot
+            .tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| self.matches_search(&t.id.to_string()))
+            .collect();
+        tasks.sort_by_key(|a| std::cmp::Reverse(a.1.updated_at));
+        tasks.into_iter().map(|(i, _)| i).collect()
+    }
+
+    fn matches_search(&self, id: &str) -> bool {
+        if self.search_input.is_empty() || !self.search_mode {
+            return true;
+        }
+        let short = &id[..id.len().min(8)];
+        short.starts_with(&self.search_input) || id.starts_with(&self.search_input)
+    }
+
+    fn selected_worker_id(&self, snapshot: &BrokerSnapshot) -> Option<uuid::Uuid> {
+        let indices = self.filtered_worker_indices(snapshot);
+        self.selected_worker
+            .and_then(|idx| indices.get(idx))
+            .copied()
+            .map(|i| snapshot.workers[i].id)
+    }
+
+    fn next_worker(&mut self, snapshot: &BrokerSnapshot) {
+        let indices = self.filtered_worker_indices(snapshot);
+        if indices.is_empty() {
+            return;
+        }
+        let current = self.selected_worker.unwrap_or(0);
+        let next = (current + 1) % indices.len();
+        self.selected_worker = Some(next);
+    }
+
+    fn prev_worker(&mut self, snapshot: &BrokerSnapshot) {
+        let indices = self.filtered_worker_indices(snapshot);
+        if indices.is_empty() {
+            return;
+        }
+        let current = self.selected_worker.unwrap_or(0);
+        let prev = if current == 0 {
+            indices.len() - 1
+        } else {
+            current - 1
+        };
+        self.selected_worker = Some(prev);
+    }
+
+    fn worker_status_style(status: &WorkState) -> Style {
+        match status {
+            WorkState::Idle => Style::default().fg(Color::Green),
+            WorkState::Processing => Style::default().fg(Color::Yellow),
+            WorkState::Offline => Style::default().fg(Color::Red),
+        }
+    }
+
+    fn render_header(&self, f: &mut Frame, area: Rect, snapshot: &BrokerSnapshot) {
+        let queued = snapshot
+            .tasks
+            .iter()
+            .filter(|t| t.state == TaskStateLabel::Queued)
+            .count();
+        let processing = snapshot
+            .tasks
+            .iter()
+            .filter(|t| t.state == TaskStateLabel::Processing)
+            .count();
+        let completed = snapshot
+            .tasks
+            .iter()
+            .filter(|t| t.state == TaskStateLabel::Completed)
+            .count();
+        let failed = snapshot
+            .tasks
+            .iter()
+            .filter(|t| t.state == TaskStateLabel::Failed)
+            .count();
+
+        let title = Line::from(vec![
+            Span::styled("TASKOE ", Style::default().fg(Color::Cyan).bold()),
+            Span::styled("Dashboard  ", Style::default().fg(Color::DarkGray)),
+            Span::styled("LIVE", Style::default().fg(Color::Green).bold()),
+        ]);
+
+        let counters = Line::from(vec![
+            Span::styled(
+                format!(" workers:{} ", snapshot.workers.len()),
+                Style::default().fg(Color::White),
+            ),
+            Span::styled(
+                format!(" queued:{} ", queued),
+                Style::default().fg(Color::DarkGray),
+            ),
+            Span::styled(
+                format!(" processing:{} ", processing),
+                Style::default().fg(Color::Yellow),
+            ),
+            Span::styled(
+                format!(" completed:{} ", completed),
+                Style::default().fg(Color::Green),
+            ),
+            Span::styled(
+                format!(" failed:{} ", failed),
+                Style::default().fg(Color::Red),
+            ),
+        ]);
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(title)
+            .border_style(Style::default().fg(Color::DarkGray));
+        let inner_area = block.inner(area);
+        f.render_widget(block, area);
+
+        let inner = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Length(1)])
+            .split(inner_area);
+
+        let counters_para = Paragraph::new(counters);
+        f.render_widget(counters_para, inner[0]);
+
+        let help = Line::from(vec![
+            Span::styled("q:quit  ", Style::default().fg(Color::DarkGray)),
+            Span::styled("/:search ", Style::default().fg(Color::Yellow)),
+            Span::styled("arrows:nav  ", Style::default().fg(Color::DarkGray)),
+            Span::styled("enter:details ", Style::default().fg(Color::DarkGray)),
+        ]);
+        let help_para = Paragraph::new(help);
+        f.render_widget(help_para, inner[1]);
+    }
+
+    fn render_workers(&self, f: &mut Frame, area: Rect, snapshot: &BrokerSnapshot) {
+        let indices = self.filtered_worker_indices(snapshot);
+
+        let header = Row::new(vec![
+            Cell::from("ID").style(Style::default().fg(Color::DarkGray).bold()),
+            Cell::from("STATUS").style(Style::default().fg(Color::DarkGray).bold()),
+            Cell::from("CURRENT TASK").style(Style::default().fg(Color::DarkGray).bold()),
+            Cell::from("TASKS").style(Style::default().fg(Color::DarkGray).bold()),
+        ])
+        .bottom_margin(0);
+
+        let widths = [
+            Constraint::Length(9),
+            Constraint::Length(10),
+            Constraint::Length(15),
+            Constraint::Length(6),
+        ];
+
+        let rows: Vec<Row> = indices
+            .iter()
+            .enumerate()
+            .map(|(display_idx, &worker_idx)| {
+                let worker = &snapshot.workers[worker_idx];
+                let id = &worker.id.to_string();
+                let short_id = &id[..8];
+                let is_selected = self.selected_worker == Some(display_idx);
+
+                let status_style = Self::worker_status_style(&worker.status);
+                let status_text = match worker.status {
+                    WorkState::Idle => "IDLE",
+                    WorkState::Processing => "PROCESSING",
+                    WorkState::Offline => "OFFLINE",
+                };
+
+                let task_text = match &worker.current_task {
+                    Some(tid) => &tid.to_string()[..8],
+                    None => "-",
+                };
+
+                let skills_text: String = worker
+                    .skills
+                    .iter()
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+
+                let style = if is_selected {
+                    Style::default().bg(Color::DarkGray).fg(Color::White)
+                } else {
+                    Style::default()
+                };
+
+                Row::new(vec![
+                    Cell::from(short_id.to_string()).style(style.fg(Color::Cyan)),
+                    Cell::from(status_text.to_string()).style(status_style),
+                    Cell::from(task_text.to_string()).style(style.fg(Color::Green)),
+                    Cell::from(worker.completed_task.to_string()).style(style),
+                ])
+            })
+            .collect();
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(Line::from(Span::styled(
+                format!(" WORKERS ({}) ", indices.len()),
+                Style::default().fg(Color::Cyan).bold(),
+            )))
+            .border_style(Style::default().fg(Color::DarkGray));
+
+        let table = Table::new(rows, widths)
+            .header(header)
+            .block(block)
+            .row_highlight_style(Style::default().bg(Color::DarkGray).fg(Color::White))
+            .highlight_symbol(">> ")
+            .column_spacing(1);
+
+        let mut table_state = TableState::default();
+        if !indices.is_empty() {
+            let sel = self.selected_worker.unwrap_or(0).min(indices.len() - 1);
+            table_state.select(Some(sel));
+        } else {
+            table_state.select(None);
+        }
+
+        f.render_stateful_widget(table, area, &mut table_state);
+    }
+
+    /// Displays the full skills of the selected worker in a dedicated block.
+    fn render_worker_details(&self, f: &mut Frame, area: Rect, snapshot: &BrokerSnapshot) {
+        let Some(selected_id) = self.selected_worker_id(snapshot) else {
+            return;
+        };
+        let worker = match snapshot.workers.iter().find(|w| w.id == selected_id) {
+            Some(w) => w,
+            None => return,
+        };
+
+        let skills: Vec<String> = worker.skills.iter().map(|s| s.name.clone()).collect();
+        let skills_empty = skills.is_empty();
+        let mut lines: Vec<Line> = vec![
+            Line::from(Span::styled(
+                format!("Worker {} skills", &worker.id.to_string()[..8]),
+                Style::default().fg(Color::Magenta).bold(),
+            )),
+            Line::from(""),
+        ];
+        lines.extend(
+            skills
+                .into_iter()
+                .map(|s| Line::from(Span::raw(format!("- {}", s)))),
+        );
+        if skills_empty {
+            lines.push(Line::from(Span::styled(
+                "(no skills)",
+                Style::default().fg(Color::DarkGray),
+            )));
+        }
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(Line::from(Span::styled(
+                " Selected worker details ",
+                Style::default().fg(Color::Magenta).bold(),
+            )))
+            .border_style(Style::default().fg(Color::Magenta));
+
+        let para = Paragraph::new(lines).block(block);
+        f.render_widget(para, area);
+    }
+
+    fn render_tasks(&self, f: &mut Frame, area: Rect, snapshot: &BrokerSnapshot) {
+        let indices = self.filtered_task_indices(snapshot);
+        let limited: Vec<usize> = indices.into_iter().take(MAX_RECENT_TASKS).collect();
+
+        let header = Row::new(vec![
+            Cell::from("ID").style(Style::default().fg(Color::DarkGray).bold()),
+            Cell::from("SKILL").style(Style::default().fg(Color::DarkGray).bold()),
+            Cell::from("STATUS").style(Style::default().fg(Color::DarkGray).bold()),
+            Cell::from("WORKER").style(Style::default().fg(Color::DarkGray).bold()),
+            Cell::from("TIME").style(Style::default().fg(Color::DarkGray).bold()),
+        ])
+        .bottom_margin(0);
+
+        let widths = [
+            Constraint::Length(9),
+            Constraint::Length(13),
+            Constraint::Length(11),
+            Constraint::Length(10),
+            Constraint::Fill(1),
+        ];
+
+        let rows: Vec<Row> = limited
+            .iter()
+            .map(|&task_idx| {
+                let task = &snapshot.tasks[task_idx];
+                let id = &task.id.to_string();
+                let short_id = &id[..8];
+
+                let worker_text = match task.worker_id {
+                    Some(wid) => &wid.to_string()[..8],
+                    None => "-",
+                };
+
+                let time_str = format_time(task.updated_at);
+
+                let (status_text, status_color) = match task.state {
+                    TaskStateLabel::Queued => ("QUEUED", Color::DarkGray),
+                    TaskStateLabel::Processing => ("PROCESSING", Color::Yellow),
+                    TaskStateLabel::Completed => ("COMPLETED", Color::Green),
+                    TaskStateLabel::RetryPending => ("RETRY", Color::Magenta),
+                    TaskStateLabel::Failed => ("FAILED", Color::Red),
+                };
+
+                Row::new(vec![
+                    Cell::from(short_id.to_string()).style(Style::default().fg(Color::Cyan)),
+                    Cell::from(task.skill_name.clone()).style(Style::default()),
+                    Cell::from(status_text.to_string()).style(Style::default().fg(status_color)),
+                    Cell::from(worker_text.to_string()).style(Style::default()),
+                    Cell::from(time_str).style(Style::default().fg(Color::DarkGray)),
+                ])
+            })
+            .collect();
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(Line::from(Span::styled(
+                format!(" RECENT TASKS (last {}) ", MAX_RECENT_TASKS),
+                Style::default().fg(Color::Cyan).bold(),
+            )))
+            .border_style(Style::default().fg(Color::DarkGray));
+
+        let table = Table::new(rows, widths)
+            .header(header)
+            .block(block)
+            .column_spacing(1);
+
+        f.render_widget(table, area);
+    }
+
+    fn render_search_bar(&self, f: &mut Frame, area: Rect) {
+        let prompt = if self.search_mode {
+            format!("Search by id: {}█", self.search_input)
+        } else {
+            "Search by id: (type / to search)".to_string()
+        };
+
+        let style = if self.search_mode {
+            Style::default().fg(Color::Yellow).bg(Color::Black)
+        } else {
+            Style::default().fg(Color::DarkGray)
+        };
+
+        let para = Paragraph::new(Line::from(Span::styled(prompt, style))).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::DarkGray)),
+        );
+        f.render_widget(para, area);
+    }
+
+    fn handle_key_event(&mut self, key_event: KeyEvent, snapshot: &BrokerSnapshot) -> bool {
+        if self.search_mode {
+            return self.handle_search_key(key_event);
+        }
+
+        match key_event.code {
+            KeyCode::Char('q') => false,
+            KeyCode::Char('/') => {
+                self.search_mode = true;
+                self.search_input.clear();
+                true
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.next_worker(snapshot);
+                true
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.prev_worker(snapshot);
+                true
+            }
+            KeyCode::Enter => {
+                // The selected worker details are displayed below the workers table.
+                true
             }
             _ => true,
         }
     }
+
+    fn handle_search_key(&mut self, key_event: KeyEvent) -> bool {
+        match key_event.code {
+            KeyCode::Enter => {
+                self.search_mode = false;
+                true
+            }
+            KeyCode::Esc => {
+                self.search_mode = false;
+                self.search_input.clear();
+                true
+            }
+            KeyCode::Backspace => {
+                self.search_input.pop();
+                true
+            }
+            KeyCode::Char(c) => {
+                self.search_input.push(c);
+                true
+            }
+            _ => true,
+        }
+    }
+
+    fn handle_mouse_click(&mut self, _column: u16, _row: u16, _snapshot: &BrokerSnapshot) {
+        // Mouse click is best-effort; keyboard navigation remains the primary method.
+        // Precise per-line selection would require knowing the exact layout geometry.
+    }
 }
 
-impl Widget for &BrokerSnapshot {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        let title = Line::from(vec![" TASKOE ".bold(), "WORKER MONITOR".dark_gray()]);
+impl BrokerHandle {
+    pub fn run(self, terminal: &mut Terminal<impl ratatui::backend::Backend>) -> io::Result<()> {
+        // Enable mouse capture (best-effort for hover/click in the future).
+        let _ = execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
 
-        let mut lines = vec![
-            title,
-            Line::from(""),
-            Line::from(vec![
-                format!("{:<12}", "WORKER").dark_gray().bold(),
-                format!("{:<12}", "STATUS").dark_gray().bold(),
-                format!("{:<12}", "TASK").dark_gray().bold(),
-                "COMPLETED".dark_gray().bold(),
-            ]),
-            Line::from("─".repeat(42)).dark_gray(),
-        ];
+        let mut app = App::new();
+        let mut running = true;
 
-        for worker in &self.workers {
-            // On affiche seulement les 8 premiers caractères.
-            // L'UUID complet reste utilisé dans le programme.
-            let id = worker.id.to_string();
-            let short_id = &id[..8];
+        while running {
+            // The broker requested shutdown (via HTTP /shutdown or other): quit the TUI.
+            if self.shutdown_flag.load(Ordering::Acquire) {
+                break;
+            }
 
-            let status = match &worker.status {
-                WorkState::Idle => "IDLE".green(),
-                WorkState::Processing => "PROCESSING".yellow(),
-                WorkState::Offline => "OFFLINE".red(),
-            };
+            // Get a copy of the latest state published by the broker.
+            let snapshot = self.snapshot_rx.borrow().clone();
 
-            let task_id = {
-                if let Some(task) = &worker.current_task {
-                    &task.to_string()[..8]
-                } else {
-                    "NO TASK"
+            // Draw the dashboard.
+            terminal
+                .draw(|f| app.render(f, &snapshot))
+                .map_err(|e| io::Error::other(e.to_string()))?;
+
+            // Handle keyboard / mouse events.
+            if event::poll(Duration::from_millis(100))? {
+                match event::read()? {
+                    Event::Key(key_event) if key_event.kind == KeyEventKind::Press => {
+                        running = app.handle_key_event(key_event, &snapshot);
+                    }
+                    Event::Mouse(mouse_event) => {
+                        if let MouseEventKind::Down(MouseButton::Left) = mouse_event.kind {
+                            app.handle_mouse_click(mouse_event.column, mouse_event.row, &snapshot);
+                        }
+                    }
+                    _ => {}
                 }
-            };
-
-            lines.push(Line::from(vec![
-                format!("{:<12}", short_id).cyan(),
-                format!("{:<12}", status).into(),
-                format!("{:<12}", task_id).green(),
-                format!("{}", worker.completed_task).into(),
-            ]));
+            }
         }
 
-        lines.push(Line::from(""));
-        lines.push(Line::from(vec![
-            format!(" {} workers ", self.workers.len()).dark_gray(),
-            "Q".yellow().bold(),
-            " quit".dark_gray(),
-        ]));
+        // Restore the terminal (disable mouse capture).
+        let _ = execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
 
-        Paragraph::new(lines).render(area, buf);
+        Ok(())
+    }
+}
+
+impl App {
+    /// Render entry point: splits the screen and calls the sub-panels.
+    fn render(&mut self, f: &mut Frame, snapshot: &BrokerSnapshot) {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(5), // header
+                Constraint::Min(0),    // body
+                Constraint::Length(3), // search bar
+            ])
+            .split(f.area());
+
+        self.render_header(f, chunks[0], snapshot);
+
+        // Body: horizontal split workers (40%) / tasks (60%)
+        let body_chunks = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
+            .split(chunks[1]);
+
+        // Workers panel: table (70%) + skills detail (30%)
+        let worker_chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(70), Constraint::Percentage(30)])
+            .split(body_chunks[0]);
+
+        self.render_workers(f, worker_chunks[0], snapshot);
+        self.render_worker_details(f, worker_chunks[1], snapshot);
+        self.render_tasks(f, body_chunks[1], snapshot);
+
+        self.render_search_bar(f, chunks[2]);
+    }
+}
+
+/// Format a SystemTime as HH:MM:SS (time of day).
+fn format_time(t: SystemTime) -> String {
+    match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => {
+            let total_secs = d.as_secs();
+            let secs_in_day = total_secs % 86400;
+            let h = secs_in_day / 3600;
+            let m = (secs_in_day % 3600) / 60;
+            let s = secs_in_day % 60;
+            format!("{:02}:{:02}:{:02}", h, m, s)
+        }
+        Err(_) => "--:--:--".to_string(),
     }
 }
