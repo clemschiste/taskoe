@@ -65,10 +65,9 @@ async fn main() -> anyhow::Result<()> {
     ], "./../calculus/calculus".to_string().into());
     // 
     // Router to receive tasks - lets call them requests later maybe
-    let broker_request_tx = broker.request_channel.tx.clone();
-    let commands_request_tx = broker_handle.command_tx.clone();
+    let commands_pipe_tx = broker_handle.command_tx.clone();
     tokio::spawn(async move {
-        router("127.0.0.1:3000", broker_request_tx, commands_request_tx).await
+        router("127.0.0.1:3000", commands_pipe_tx).await
     });
 
     tokio::spawn(async move {

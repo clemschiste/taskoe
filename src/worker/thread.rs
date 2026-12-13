@@ -1,5 +1,6 @@
 use crate::{task::Task, worker::model::Worker};
 use std::time::Duration;
+use serde_json::Value;
 use uuid::Uuid;
 use tokio::sync::mpsc::{Sender, Receiver};
 
@@ -20,19 +21,58 @@ pub async fn worker_loop(mut handle: WorkerHandle) {
         }
 
         tokio::time::sleep(Duration::from_millis(100)).await;
-        if let Ok(result) = tokio::process::Command::new(&handle.worker.executable).output().await {
+        if let Ok(output) = tokio::process::Command::new(&handle.worker.executable).output().await {
+            if output.stdout.is_empty() {
+                if handle.worker_tx
+                    .send(WorkerEvent::TaskCompleted {
+                        task_id: task.id,
+                        worker_id: handle.worker.id,
+                        result: Value::Null
+                    })
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                
+            } else if let Ok(result) = serde_json::from_slice(&output.stdout).map_err(|e| eprint!("{e}")) {
+                if handle.worker_tx
+                    .send(WorkerEvent::TaskCompleted {
+                        task_id: task.id,
+                        worker_id: handle.worker.id,
+                        result
+                    })
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            } else {
+                if handle.worker_tx
+                    .send(WorkerEvent::TaskFailed {
+                        task_id: task.id,
+                        worker_id: handle.worker.id,
+                        error: "stdout of the executable should be in the json format".to_string()
+                    })
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            
+        } else {
             if handle.worker_tx
-                .send(WorkerEvent::TaskCompleted {
+                .send(WorkerEvent::TaskFailed {
                     task_id: task.id,
                     worker_id: handle.worker.id,
+                    error: "could not reach executable file".to_string()
                 })
                 .await
                 .is_err()
             {
                 break;
             }
-        } else {
-            break;
         }
     }
 }
@@ -47,7 +87,7 @@ pub enum WorkState {
 #[derive(Clone, Debug)]
 pub enum WorkerEvent {
     TaskStarted { task_id: Uuid, worker_id: Uuid },
-    TaskCompleted { task_id: Uuid, worker_id: Uuid },
+    TaskCompleted { task_id: Uuid, worker_id: Uuid , result: Value},
     TaskFailed { task_id: Uuid, worker_id: Uuid, error: String },
 }
 

@@ -18,13 +18,11 @@ use crate::worker::skills::Skill;
 
 pub async fn router(
     address: &str,
-    task_pipe: Sender<TaskRequest>,
-    commands_pipe: Sender<BrokerCommand>
+    commands: Sender<BrokerCommand>
 ) -> anyhow::Result<()> {
 
     let broker_pipe = Pipe {
-        task_pipe,
-        commands_pipe
+        commands
     };
 
     let router = Router::new()
@@ -45,8 +43,7 @@ pub async fn router(
 /// Pipe to communicate with the Broker
 #[derive(Clone)]
 pub struct Pipe {
-    task_pipe: Sender<TaskRequest>,
-    commands_pipe: Sender<BrokerCommand>,
+    commands: Sender<BrokerCommand>,
 }
 
 async fn task_request(
@@ -55,12 +52,13 @@ async fn task_request(
 ) -> Result<(), (StatusCode, String)> {
 
     let (response_tx, response_rx) = oneshot::channel();
+    // Convert into skill (checking formating essentially)
+    let skill = Skill::new(request.skill_name).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
 
-    let task_request = TaskRequest::from_request(request, response_tx)
-        .await
-        .map_err(|e| {(StatusCode::UNPROCESSABLE_ENTITY, format!("{:?}", e))})?;
+    // Building commond
+    let command = BrokerCommand::TaskRequest { skill, params: request.params, response_tx };
 
-    pipe.task_pipe.send(task_request).await.map_err(|e| { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) })?;
+    pipe.commands.send(command).await.map_err(|e| { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) })?;
 
     if let Ok(response) = response_rx.await {
         match response {
@@ -77,7 +75,7 @@ async fn shutdown_request(
 ) -> Result<(), (StatusCode, String)> {
 
     let command = BrokerCommand::Shutdown;
-    pipe.commands_pipe.send(command).await.map_err(|e| { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) })?;
+    pipe.commands.send(command).await.map_err(|e| { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) })?;
 
     Ok(())
 }
@@ -92,7 +90,7 @@ async fn new_worker_request(
         executable:  worker_post.executable
     };
 
-    pipe.commands_pipe.send(command).await.map_err(|e| { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) })?;
+    pipe.commands.send(command).await.map_err(|e| { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) })?;
 
     Ok(())
 }
@@ -107,7 +105,7 @@ async fn task_result(
 
     let command = BrokerCommand::TaskResult { task_id, response_tx };
 
-    pipe.commands_pipe.send(command).await.map_err(|e| { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) })?;
+    pipe.commands.send(command).await.map_err(|e| { (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) })?;
 
     // mapping to http à faire côté broker
     if let Ok(response) = response_rx.await {
@@ -127,13 +125,6 @@ pub struct TaskResponse {
 }
 
 
-// How to convert a request into a valid task.... you need to know the skill book.
-// Which is owned by the broker.
-//
-// If the request comes from outside (api or tui) :
-// - api should have an http error back from router.
-// We would need a shared state of the skills via Arc so that we can pass it
-// - 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct WorkerPost {
     pub capabilities: Vec<String>,
@@ -156,13 +147,11 @@ impl TaskRequestRaw {
 pub struct TaskRequest {
     pub skill: Skill,
     pub params: Value,
-    pub response_tx: oneshot::Sender<Result<(), BrokerError>>
 }
 
 impl TaskRequest {
     pub async fn from_request(
         request: TaskRequestRaw,
-        response_tx: oneshot::Sender<Result<(), BrokerError>>
     ) -> Result<Self, TaskRequestError> {
 
         let skill = Skill::new(request.skill_name).map_err(|e| TaskRequestError::InvalidSkill(e.to_string()))?;
@@ -171,7 +160,6 @@ impl TaskRequest {
             TaskRequest {
             skill,
             params: request.params,
-            response_tx,
             }
         )
         

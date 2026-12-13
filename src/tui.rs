@@ -241,7 +241,6 @@ impl App {
             Cell::from("STATUS").style(Style::default().fg(Color::DarkGray).bold()),
             Cell::from("CURRENT TASK").style(Style::default().fg(Color::DarkGray).bold()),
             Cell::from("TASKS").style(Style::default().fg(Color::DarkGray).bold()),
-            Cell::from("SKILLS").style(Style::default().fg(Color::DarkGray).bold()),
         ])
         .bottom_margin(0);
 
@@ -274,13 +273,6 @@ impl App {
                     None => "-",
                 };
 
-                let skills_text: String = worker
-                    .skills
-                    .iter()
-                    .map(|s| s.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-
                 let style = if is_selected {
                     Style::default().bg(Color::DarkGray).fg(Color::White)
                 } else {
@@ -292,7 +284,6 @@ impl App {
                     Cell::from(status_text.to_string()).style(status_style),
                     Cell::from(task_text.to_string()).style(style.fg(Color::Green)),
                     Cell::from(worker.completed_task.to_string()).style(style),
-                    Cell::from(skills_text).style(style),
                 ])
             })
             .collect();
@@ -341,7 +332,7 @@ impl App {
         let skills_empty = skills.is_empty();
         let mut lines: Vec<Line> = vec![
             Line::from(Span::styled(
-                format!("Worker {} skills", &worker.id.to_string()[..8]),
+                format!("Worker {} details", &worker.id.to_string()[..8]),
                 Style::default().fg(Color::Magenta).bold(),
             )),
             Line::from(""),
@@ -389,6 +380,7 @@ impl App {
             Constraint::Length(11),
             Constraint::Length(10),
             Constraint::Fill(1),
+            Constraint::Length(25),
         ];
 
         let rows: Vec<Row> = limited
@@ -487,7 +479,7 @@ impl App {
             TaskStateLabel::Failed => ("FAILED", Color::Red),
         };
 
-        let lines: Vec<Line> = vec![
+        let mut lines: Vec<Line> = vec![
             Line::from(Span::styled(
                 format!("Task {}", task.id),
                 Style::default().fg(Color::Magenta).bold(),
@@ -518,6 +510,14 @@ impl App {
                 Span::raw(updated_str),
             ]),
         ];
+
+        if let Some(ref error) = task.error {
+            lines.push(Line::from(""));
+            lines.push(Line::from(vec![
+                Span::styled("Error: ", Style::default().fg(Color::Red).bold()),
+                Span::raw(error),
+            ]));
+        }
 
         let block = Block::default()
             .borders(Borders::ALL)
@@ -751,6 +751,7 @@ mod tests {
             skill_name: skill_name.to_string(),
             state,
             worker_id: None,
+            error: None,
             created_at: updated_at,
             updated_at,
         }

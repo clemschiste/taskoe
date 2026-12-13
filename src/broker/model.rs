@@ -9,6 +9,7 @@ use crate::broker::channels::TaskSnapshot;
 use crate::broker::error::BrokerError;
 use crate::broker::skill_book::SkillBook;
 use crate::broker::task_book::{TaskBook, TaskState};
+use serde_json::Value;
 use tokio::{sync::{
     mpsc::{self, Receiver},
     watch,
@@ -131,6 +132,11 @@ impl Broker {
                     TaskState::Processing { worker_id } => Some(*worker_id),
                     _ => None,
                 },
+                error: match &entry.state {
+                    TaskState::Failed { error } => Some(error.clone()),
+                    TaskState::RetryPending { error } => Some(error.clone()),
+                    _ => None,
+                },
                 created_at: entry.created_at,
                 updated_at: entry.updated_at,
             })
@@ -176,9 +182,10 @@ impl Broker {
         }
     }
 
-    pub fn try_convert_to_task(&self, request: &TaskRequest) -> Result<Task, BrokerError> {
-        let requested_skill = request.skill.clone();
-        let requested_params = request.params.clone();
+    
+    pub fn try_convert_to_task(&self, skill: &Skill, params: &Value) -> Result<Task, BrokerError> {
+        let requested_skill = skill.clone();
+        let requested_params = params.clone();
 
         if let Ok(skill) = self.try_find_skill(&requested_skill) {
             Ok(Task {
@@ -188,8 +195,8 @@ impl Broker {
             })
         } else {
             Err(BrokerError::SkillError(format!(
-                "could not accept request: the skill {} is unknown to workers",
-                request.skill.name
+                "could not accept request: the skill {} is not supporter by any of the workers.",
+                skill.name
             )))
         }
     }
@@ -261,7 +268,7 @@ impl Broker {
         }
     }
 
-    pub fn handle_command(&mut self, command: BrokerCommand) -> Result<bool, BrokerError> {
+    pub async fn handle_command(&mut self, command: BrokerCommand) -> Result<bool, BrokerError> {
         match command {
             BrokerCommand::RegisterWorker {
                 executable,
@@ -281,6 +288,56 @@ impl Broker {
 
                 Ok(false)
             }
+            BrokerCommand::TaskRequest {
+                skill,
+                params,
+                response_tx,
+            } => {
+                    // Try convert task to the self if it does not -> Send error response
+                    if let Ok(task) = self.try_convert_to_task(&skill, &params) {
+
+                        // Register the task as QUEUED in the task book before dispatching
+                        self.task_book.insert(task.id, TaskState::Queued, task.expected_skill.name.clone());
+
+                        // Try to dispatch the task to workers. If no worker can execute -> Send error response
+                        // If a worker is found -> Send Ok response
+                        if let Ok(worker) = self.dispatch(&task) {
+                            let worker_id = worker.id;
+                            let task_tx = worker.task_tx.clone();
+
+                            let task_id = task.id;
+                            if let Err(e) = task_tx.send(task).await {
+                                eprintln!("Failed sending task to worker #{}: {e}", worker_id);
+                                let _ = self.task_book.update_state(&task_id, TaskState::Failed { error: format!("worker disconnected: {e}") }, None);
+                                if let Err(e) = self.remove_worker(worker_id) {
+                                    eprintln!("Failed to delete dead worker #{}: {e}", worker_id)
+                                };
+                            } else {
+                                response_tx.send(Ok(()))
+                                    .expect("cannot communicate response");
+                            }
+                        } else {
+                            let error = format!("no worker available for the skill '{}', task cannot be accepted.", skill.name);
+                            let _ = self.task_book.update_state(&task.id, TaskState::Failed { error: error.clone() }, None);
+                            response_tx.send(
+                                Err(BrokerError::WorkerError(
+                                    error
+                                ))
+                            ).expect("cannot communicate response"); // might panic here
+                        }
+                    } else {
+                        // No skill error
+                        response_tx.send(
+                                Err(BrokerError::SkillError(
+                                    format!("the skill '{}' is not supported by any of the workers.", skill.name)
+                            ))
+                            ).expect("cannot communicate response"); // might panic here
+                    }
+
+                Ok(false)
+
+                },
+
             BrokerCommand::TaskResult {
                 task_id,
                 response_tx,
@@ -614,11 +671,11 @@ mod tests {
         assert!(idle_score > processing_score);
     }
 
-    #[test]
-    fn broker_handle_command_shutdown_sets_flag_and_returns_true() {
+    #[tokio::test]
+    async fn broker_handle_command_shutdown_sets_flag_and_returns_true() {
         let mut broker = create_test_broker();
 
-        let result = broker.handle_command(BrokerCommand::Shutdown);
+        let result = broker.handle_command(BrokerCommand::Shutdown).await;
 
         assert!(result.is_ok());
         assert!(result.unwrap());

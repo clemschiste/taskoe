@@ -4,6 +4,7 @@ use std::{
     time::SystemTime,
 };
 
+use serde_json::Value;
 use tokio::sync::{
     mpsc::{self, channel, Receiver, Sender},
     oneshot, watch,
@@ -52,6 +53,11 @@ pub enum BrokerCommand {
         task_id: Uuid,
         response_tx: oneshot::Sender<Result<TaskResponse, BrokerError>>,
     },
+    TaskRequest {
+        skill: Skill,
+        params: Value,
+        response_tx: oneshot::Sender<Result<(), BrokerError>>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -75,6 +81,7 @@ pub struct TaskSnapshot {
     pub skill_name: String,
     pub state: TaskStateLabel,
     pub worker_id: Option<Uuid>,
+    pub error: Option<String>,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
 }
@@ -105,6 +112,7 @@ mod tests {
                 skill_name: "analyze_text".to_string(),
                 state: TaskStateLabel::Completed,
                 worker_id: Some(worker_id),
+                error: None,
                 created_at: SystemTime::now(),
                 updated_at: SystemTime::now(),
             }],
@@ -158,6 +166,7 @@ mod tests {
             skill_name: "process_image".to_string(),
             state: TaskStateLabel::Processing,
             worker_id: Some(worker_id),
+            error: None,
             created_at: now,
             updated_at: now,
         };

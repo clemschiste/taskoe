@@ -31,10 +31,16 @@ impl TaskBook {
     }
 
     /// Updates the state of an existing task and refreshes its modification timestamp.
-    pub fn update_state(&mut self, task_id: &Uuid, new_state: TaskState) -> Option<()> {
+    pub fn update_state(
+        &mut self,
+        task_id: &Uuid,
+        new_state: TaskState,
+        result: Option<Value>,
+    ) -> Option<()> {
         let entry = self.table.get_mut(task_id)?;
         entry.state = new_state;
         entry.updated_at = SystemTime::now();
+        entry.result = result;
         Some(())
     }
 
@@ -138,7 +144,7 @@ mod tests {
         let created_at = book.get(&task_id).unwrap().created_at;
 
         sleep(Duration::from_millis(5));
-        book.update_state(&task_id, TaskState::Completed).unwrap();
+        book.update_state(&task_id, TaskState::Completed, None).unwrap();
 
         let entry = book.get(&task_id).unwrap();
         assert_eq!(entry.state, TaskState::Completed);
@@ -150,7 +156,7 @@ mod tests {
         let mut book = TaskBook::new();
         let task_id = Uuid::new_v4();
 
-        assert!(book.update_state(&task_id, TaskState::Completed).is_none());
+        assert!(book.update_state(&task_id, TaskState::Completed, None).is_none());
     }
 
     #[test]
